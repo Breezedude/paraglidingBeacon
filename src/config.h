@@ -26,7 +26,7 @@
 #define FANET_VENDOR_ID  0xBD
 
 // Firmware version, reported to configuration clients. Raise on every release.
-#define FW_VERSION       "0.3.1"
+#define FW_VERSION       "0.4.0"
 
 struct Config {
   uint8_t  version;
@@ -51,6 +51,7 @@ struct Config {
   uint16_t nameMs;       // name interval
   int8_t   txPower;      // dBm
   bool     lbt;          // listen before talk, see airtime.h
+  bool     vario;        // vario tones on the buzzer
   bool     rxOn;         // listen for other aircraft, off saves current
   uint8_t  rxProto;
   uint8_t  clientCount;
@@ -73,6 +74,9 @@ bool cfgSave();
 // True once cfgApplyJson() changed anything. Flash is only written when the
 // session ends (BLE disconnect or power-off) to keep the write wear low.
 bool cfgSaveIfDirty();
+
+// For a change made on the device itself rather than through cfgApplyJson().
+void cfgMarkDirty();
 
 // Called from the main loop: writes the configuration once it has been
 // unchanged for a moment. Returns None while there is nothing to do.

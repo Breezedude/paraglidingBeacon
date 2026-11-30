@@ -35,12 +35,14 @@ inline constexpr std::size_t kFrameBytes   = 2 * (kPayloadBytes + 2);
 struct State {
   double   latitude    = 0.0;   // degrees
   double   longitude   = 0.0;   // degrees
-  float    altitude    = 0.0f;  // metres above the WGS84 ellipsoid
+  float    altitude    = 0.0f;  // metres above the WGS84 ellipsoid, not sea level
   float    groundSpeed = 0.0f;  // m/s
   float    climbRate   = 0.0f;  // m/s, positive up
   float    track       = 0.0f;  // degrees true
   uint32_t utcSeconds  = 0;     // unix time, must be exact: it keys the cipher
   uint32_t address     = 0;     // 24 bit device address
+  bool     airborne    = false; // decided by the caller: a glider soaring into
+                                // wind has no ground speed and still flies
   Aircraft aircraft    = Aircraft::Paraglider;
 };
 
@@ -56,16 +58,29 @@ void buildFrame(const State& s, Format fmt, uint8_t out[kFrameBytes]);
 // ---------------------------------------------------------------------------
 //  Decoding needs the receiver's own position and clock. Positions are sent
 //  with their most significant bits removed, so they are only meaningful
-//  relative to a nearby reference, and the timestamp keys the cipher. A clock
-//  that is off by more than a second will simply fail to decrypt.
+//  relative to a nearby reference, and the timestamp keys the cipher.
+//
+//  The checksum covers the encrypted frame and says nothing about whether it
+//  was decrypted with the right key, so every result is checked against what
+//  the plaintext has to contain. That matters most for V7, whose key changes
+//  little from one time block to the next: a frame decrypted with the
+//  neighbouring key often still has the right latitude and altitude, next to
+//  a longitude and a speed that are nonsense.
 struct Reference {
   double   latitude   = 0.0;
   double   longitude  = 0.0;
   uint32_t utcSeconds = 0;
 };
 
+// Sender and receiver clocks may disagree by this much.
+inline constexpr int kClockToleranceS = 2;
+
+// Positions further away than this are taken for a failed decryption.
+inline constexpr double kMaxRangeM = 100000.0;
+
 // Validates and decodes a received frame. Returns false for a corrupted
-// symbol, a bad checksum or an unknown frame format.
+// symbol, a bad checksum, an unknown frame format, or a frame that does not
+// decrypt to anything sound within the clock tolerance.
 bool decodeFrame(const uint8_t in[kFrameBytes], const Reference& ref,
                  Traffic& out);
 

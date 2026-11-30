@@ -1,8 +1,13 @@
 # Breezedude Beacon
 
-A position beacon for free flight, running on the **Seeed SenseCAP T1000-E**.
-It transmits on FANET, FLARM and ADS-L, feeds your navigation app over
-Bluetooth, and is set up from a web page in your browser.
+A position beacon for free flight, running on the **Seeed SenseCAP T1000-E**
+and the **Seeed MeshTracker X1**. It transmits on FANET, FLARM and ADS-L, feeds
+your navigation app over Bluetooth, can beep like a vario, and is set up from a
+web page in your browser.
+
+One firmware file serves both devices; it recognises which one it is running
+on. Support for the MeshTracker X1 is written but **not yet tested on a real
+device**.
 
 Built to be easy to live with: install by drag and drop, configure without an
 app, and it looks after its own battery.
@@ -30,6 +35,13 @@ your name and settings. Nothing to install.
 
 **Can listen as well.** Switched on, it passes other aircraft to your
 navigation app as standard traffic sentences, weather stations included.
+
+**Can be your vario.** Switched on, the buzzer beeps with your climb in flight,
+higher and faster the stronger the lift, with a low tone in strong sink. On the
+MeshTracker X1 the climb comes from its barometer and is quick and steady, and
+the barometer also goes to your navigation app. The T1000-E has no barometer
+and uses the climb from the satellite altitude, which lags a few seconds: good
+enough to notice a thermal, not to centre it.
 
 **Looks after the battery.** It switches itself off after a set time without
 movement, so a forgotten device in your rucksack does not run flat. It also
@@ -100,7 +112,8 @@ Meshtastic installs the same way it did before: copy its file onto the drive.
 | **Settings page asking for access** | Press briefly to allow | Alternating green and red | Two-tone question; a click as you press, then a rising confirmation |
 | **Transmitting** | — | Short green flash for each transmission | — |
 | **Lying still** | — | Very short green blink once a second | — |
-| **Check status** | Press briefly | — | Single beep |
+| **Check status** | Press briefly | — | Single beep, a moment after you release |
+| **Vario tones on / off** | Press twice quickly | — | Three rising tones (on) or falling tones (off) |
 | **Turn off** | Hold three seconds, then release | Green fades down, red flashes alongside | Falling three-tone melody |
 | **Auto-off after no movement** | — | Green fades down, red flashes | Falling melody |
 | **Battery too empty to start** | — | Stays dark | Low double tone |
@@ -134,7 +147,9 @@ puts it straight back to the full rate.
 falling melody. The time is adjustable and can be turned off entirely. This is
 what stops a forgotten beacon from running the battery flat, and it only works
 while the motion sensor is answering: a device that cannot tell whether it is
-moving never shuts itself down.
+moving never shuts itself down. The MeshTracker X1 has no motion sensor yet; it
+uses its barometer and the satellite speed instead, which notice being carried
+around but may miss slow, level movement.
 
 **Amber means waiting, green flashes mean working.** That is the short version
 of the whole table.
@@ -152,6 +167,12 @@ allowed connects without asking from then on. If nobody presses, the
 connection is dropped after half a minute.
 
 The buzzer volume is adjustable, including off entirely.
+
+**The vario tones only sound in flight.** Once switched on, by a double press
+or in the settings, they play for a minute on the ground as well, lift tones
+only, so you can check them by raising the device. After that they wait until
+the beacon decides you are flying. The setting is kept when the beacon is
+switched off. Their volume is the buzzer volume.
 
 ---
 
@@ -207,6 +228,11 @@ most flight apps know as Nordic UART. In the app, choose
 `BreezedudeBeacon-…` as the Bluetooth LE GPS or FLARM device. No pairing and no
 button press are needed, and the app and the settings page can be connected at
 the same time.
+
+On the MeshTracker X1 the beacon adds its barometer as an external vario
+(`$LK8EX1`, ten times a second), which XCTrack, XCSoar and others pick up on
+their own. In XCTrack, look under the external sensor settings if its vario
+does not follow.
 
 That also means anyone within Bluetooth range can read your position from it.
 The beacon broadcasts the same position by radio on purpose, so nothing is

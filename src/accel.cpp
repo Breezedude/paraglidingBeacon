@@ -1,8 +1,10 @@
 #include "accel.h"
-#include "pins_t1000e.h"
 #include <Wire.h>
 
 Accel accel;
+
+#define QMA6100P_ADDR   0x12     // AD0 tied low
+#define QMA6100P_CHIPID 0x90     // register 0x00
 
 // --- Registers --------------------------------------------------------------
 #define QMA_REG_CHIPID   0x00     // expects 0x90

@@ -35,10 +35,6 @@ constexpr unsigned kCipherRounds = 6;
 // and registered with OGN, so claiming a FLARM assignment would be wrong.
 constexpr uint8_t kAddressTypeOgn = 3;
 
-// Ground speed above which an aircraft counts as airborne, per type [m/s].
-constexpr uint8_t kAirborneThreshold[16] = {
-    0, 2, 10, 2, 5, 10, 2, 2, 10, 10, 0, 0, 0, 2, 0, 0};
-
 // Longitude divisor by latitude for V7, indexed by |latitude| - 14.
 constexpr uint16_t kLonDivisor[] = {
      53,  53,  54,  54,  55,  55,  56,  56,  57,  57,  58,  58,  59,  59,
@@ -88,10 +84,6 @@ constexpr uint32_t compressSigned(int32_t value, unsigned mantissa,
   if (value < 0) { value = -value; sign = signBit; }
   const uint32_t magnitude = compressUnsigned(uint32_t(value), mantissa, exponent);
   return sign | magnitude;
-}
-
-uint8_t airborneThreshold(Aircraft a) {
-  return kAirborneThreshold[uint8_t(a) & 0x0F];
 }
 
 // ---------------------------------------------------------------------------
@@ -165,8 +157,8 @@ void buildV6(const State& s, uint8_t out[kPayloadBytes]) {
   w.skip(1);
 
   w.putSigned(climb, 10);
-  w.skip(2);
-  w.put(uint32_t(s.groundSpeed) >= airborneThreshold(s.aircraft) ? 1u : 0u, 1);
+  w.put(1, 2);                                  // turning: 0 right, 1 no, 3 left
+  w.put(s.airborne ? 1u : 0u, 1);
   w.skip(1);                                    // stealth
   w.skip(1);                                    // no-track
   w.skip(1);                                    // parity, filled in below
@@ -239,7 +231,7 @@ void buildV7(const State& s, uint8_t out[kPayloadBytes]) {
   w.put(compressUnsigned(uint32_t(std::lround(s.groundSpeed * 10.0f)), 8, 2), 10);
   w.put(compressSigned(int32_t(std::lround(s.climbRate * 10.0f)), 6, 2), 9);
   w.put(uint32_t(s.track * 2.0f) & 0x3FFu, 10);
-  w.put(uint32_t(s.groundSpeed) >= airborneThreshold(s.aircraft) ? 2u : 1u, 2);
+  w.put(s.airborne ? 2u : 1u, 2);               // 1 on the ground, 2 in the air
 
   w.put(0x1D, 6);                               // horizontal accuracy, ~10 m
   w.put(0x11, 5);                               // vertical accuracy, ~20 m
@@ -299,6 +291,34 @@ int32_t restoreCoordinate(uint32_t raw, int32_t reference, unsigned bits,
   int32_t offset = int32_t((raw - uint32_t(reference)) & (span - 1u));
   if (offset >= int32_t(span >> 1)) offset -= int32_t(span);
   return (offset + reference) * divisor;
+}
+
+bool withinRange(const Reference& ref, const Traffic& t) {
+  const double north = (t.latitude - ref.latitude) * 111320.0;
+  const double east  = (t.longitude - ref.longitude) * 111320.0 *
+                       std::cos(ref.latitude * kPi / 180.0);
+  return north * north + east * east <= kMaxRangeM * kMaxRangeM;
+}
+
+// Whether a decrypted V6 payload is one. With a wrong key the parity is right
+// by chance every other time and the ten zero bits one time in a thousand.
+bool soundV6(const uint8_t payload[kPayloadBytes]) {
+  if (parityOf(payload, kPayloadBytes) != 0) return false;
+  BitReader r(payload, kPayloadBytes);
+  r.skip(31);
+  if (r.get(1) != 0) return false;
+  r.skip(32 + 32 + 20);
+  return r.get(10) == 0;
+}
+
+// Whether a decrypted V7 payload is one sent at `utcSeconds`. The constant
+// fields of the second word are no help: they are not encrypted. The low time
+// bits and the last byte are, and the last byte is zero in everything seen so
+// far. Other receivers of this protocol rely on the same two.
+bool soundV7(const uint8_t payload[kPayloadBytes], uint32_t utcSeconds) {
+  BitReader r(payload, kPayloadBytes);
+  r.skip(64 + 2);
+  return r.get(4) == (utcSeconds & 0x0Fu) && payload[kPayloadBytes - 1] == 0;
 }
 
 void decodeV6(const uint8_t payload[kPayloadBytes], const Reference& ref,
@@ -409,42 +429,49 @@ bool decodeFrame(const uint8_t in[kFrameBytes], const Reference& ref,
   const uint32_t format  = head.get(4);
   const uint32_t addrTag = head.get(3);
 
-  out = Traffic{};
-  out.source      = Source::Flarm;
-  out.address     = address;
-  // The on-air tag distinguishes random, ICAO and FLARM assigned addresses;
-  // the NMEA field uses the same meaning for its first three values.
-  out.addressType = uint8_t(addrTag <= 2 ? addrTag : 0);
+  if (format != 0 && format != 2) return false;
 
-  uint32_t words[5];
-  switch (format) {
-    case 0: {
+  // The key depends on the second the frame was sent in, which the receiver
+  // only knows approximately: a frame may be sent up to 1.2 seconds after the
+  // start of the second it is stamped with, and the clocks may differ.
+  for (int i = 0; i <= 2 * kClockToleranceS; ++i) {
+    const int offset = (i & 1) ? (i + 1) / 2 : -(i / 2);   // 0, +1, -1, +2, -2
+    const uint32_t utc = ref.utcSeconds + uint32_t(offset);
+
+    uint8_t plain[kPayloadBytes];
+    std::memcpy(plain, payload, kPayloadBytes);
+
+    out = Traffic{};
+    out.source  = Source::Flarm;
+    out.address = address;
+    // The on-air tag distinguishes random, ICAO and FLARM assigned addresses;
+    // the NMEA field uses the same meaning for its first three values.
+    out.addressType = uint8_t(addrTag <= 2 ? addrTag : 0);
+
+    if (format == 0) {
       uint32_t key[4];
-      deriveV6Key(key, ref.utcSeconds, address);
-      for (int i = 0; i < 5; ++i) words[i] = loadLE32(payload + 4 + 4 * i);
+      deriveV6Key(key, utc, address);
+      uint32_t words[5];
+      for (int w = 0; w < 5; ++w) words[w] = loadLE32(plain + 4 + 4 * w);
       xxteaDecrypt(words, 5, key, kCipherRounds);
-      for (int i = 0; i < 5; ++i) storeLE32(payload + 4 + 4 * i, words[i]);
-      decodeV6(payload, ref, out);
-      return true;
-    }
-    case 2: {
+      for (int w = 0; w < 5; ++w) storeLE32(plain + 4 + 4 * w, words[w]);
+      if (!soundV6(plain)) continue;
+      decodeV6(plain, ref, out);
+    } else {
       // Encoding applied the key first and the cipher second, so undo them in
       // the opposite order.
-      uint32_t key[4] = {loadLE32(payload), loadLE32(payload + 4),
-                         ref.utcSeconds >> 4, kV7Salt};
+      uint32_t key[4] = {loadLE32(plain), loadLE32(plain + 4), utc >> 4, kV7Salt};
       deriveV7Key(key);
-
-      uint32_t body[4];
-      for (int i = 0; i < 4; ++i) body[i] = loadLE32(payload + 8 + 4 * i);
-      xxteaDecrypt(body, 4, kV7Key, kCipherRounds);
-      for (int i = 0; i < 4; ++i) body[i] ^= key[i];
-      for (int i = 0; i < 4; ++i) storeLE32(payload + 8 + 4 * i, body[i]);
-      decodeV7(payload, ref, out);
-      return true;
+      uint32_t words[4];
+      for (int w = 0; w < 4; ++w) words[w] = loadLE32(plain + 8 + 4 * w);
+      xxteaDecrypt(words, 4, kV7Key, kCipherRounds);
+      for (int w = 0; w < 4; ++w) storeLE32(plain + 8 + 4 * w, words[w] ^ key[w]);
+      if (!soundV7(plain, utc)) continue;
+      decodeV7(plain, ref, out);
     }
-    default:
-      return false;
+    if (withinRange(ref, out)) return true;
   }
+  return false;
 }
 
 }  // namespace proto::flarm

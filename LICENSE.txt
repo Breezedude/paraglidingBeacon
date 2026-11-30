@@ -20,3 +20,8 @@ Third-party components keep their own licences:
   Adafruit nRF52 Arduino core (LGPL-2.1, with parts under MIT and other
   licences), RadioLib (MIT), TinyGPSPlus (LGPL-2.1), ArduinoJson (MIT).
   See their repositories for the full terms.
+- src/vario_fusion.* and src/vario_tones.*, ported from UltraBeep by the same
+  author: Mozilla Public License 2.0, http://mozilla.org/MPL/2.0/. The MPL
+  applies to those files only, as stated in their headers.
+- lib/bmm350/, Bosch Sensortec BMM350 SensorAPI: BSD-3-Clause, see
+  lib/bmm350/LICENSE.

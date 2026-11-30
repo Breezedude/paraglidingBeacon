@@ -479,6 +479,10 @@
         <div class=lb><b data-i18n=sounds></b></div>
         <div class=ctl><span class=slide><input id=buzzer type=range min=0 max=100 step=5><span class=out id=buzzerOut></span></span></div>
       </div>
+      <div class="row sw-row">
+        <div class=lb><b data-i18n=vario></b><small data-i18n=varioHint></small></div>
+        <div class=ctl><label><input id=vario type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
       <div class=row>
         <div class=lb><b data-i18n=autoOff></b><small data-i18n=zeroOff></small></div>
         <div class=ctl><input id=autoOffMin class=w-num type=number min=0 max=120 step=1><em>min</em></div>
@@ -519,6 +523,10 @@
       <div class="row sw-row">
         <div class=lb><b data-i18n=dbgNmea></b><small data-i18n=dbgNmeaHint></small></div>
         <div class=ctl><label><input id=dbgNmea type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
+      <div class="row sw-row">
+        <div class=lb><b>Force air</b><small data-i18n=dbgAirHint></small></div>
+        <div class=ctl><label><input id=dbgAir type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class=pad>
         <div id=dbgLog class=console></div>
@@ -569,7 +577,8 @@ const TEXT = {
     adslHint: '0 = aus der FLARM-Kennung ableiten', adslType: 'ADS-L Adresstyp',
     ognDefault: 'OGN (Standard)', flarmFormat: 'FLARM-Format', mixed: 'Gemischt',
     idNote: 'Die Adressen werden aus der Hardwareadresse deines Geräts abgeleitet. Du musst sie normalerweise nicht ändern. Falls du sie doch ändern möchtest, kannst du das hier tun.',
-    device: 'Gerät', sounds: 'Signaltöne', autoOff: 'Auto-Aus ohne Bewegung', zeroOff: '0 = aus',
+    device: 'Gerät', sounds: 'Signaltöne',
+    vario: 'Vario-Töne', varioHint: 'im Flug; auch per Doppeltipp', autoOff: 'Auto-Aus ohne Bewegung', zeroOff: '0 = aus',
     cutoff: 'Abschaltspannung', nameEvery: 'Name senden alle', zeroNever: '0 = nie',
     gpsStandby: 'GPS-Standby', gpsStandbyHint: 'schnellerer Start, etwas Akku im Ruhezustand',
     fwNote1: 'Das Gerät startet in den Bootloader und erscheint als USB-Laufwerk. Dort <b>firmware.uf2</b> hineinkopieren – danach startet es von selbst neu.',
@@ -580,6 +589,7 @@ const TEXT = {
     dbgTx: 'Gesendet', dbgTxHint: 'vom Browser an den Beacon',
     dbgRx: 'Empfangen', dbgRxHint: 'vom Beacon an den Browser',
     dbgNmea: 'NMEA mitschneiden', dbgNmeaHint: 'zeigt zusätzlich, was eine Navigations-App bekommt',
+    dbgAirHint: 'sendet immer als fliegend, bis zum Ausschalten',
     clear: 'Leeren', dbgEmpty: 'Noch nichts übertragen.',
     dbgShow: 'Debug aktivieren', dbgHide: 'Debug ausblenden',
     searching: 'sucht', charging: 'lädt', noSensor: 'kein Sensor',
@@ -623,7 +633,8 @@ const TEXT = {
     adslHint: '0 = derive from the FLARM identifier', adslType: 'ADS-L address type',
     ognDefault: 'OGN (default)', flarmFormat: 'FLARM format', mixed: 'Mixed',
     idNote: 'The addresses are derived from the hardware address of your device. You normally do not need to change them. Should you want to, you can do so here.',
-    device: 'Device', sounds: 'Sounds', autoOff: 'Auto-off without movement', zeroOff: '0 = off',
+    device: 'Device', sounds: 'Sounds',
+    vario: 'Vario tones', varioHint: 'in flight; also by double tap', autoOff: 'Auto-off without movement', zeroOff: '0 = off',
     cutoff: 'Cut-off voltage', nameEvery: 'Send name every', zeroNever: '0 = never',
     gpsStandby: 'GPS standby', gpsStandbyHint: 'faster start, a little battery while off',
     fwNote1: 'The device restarts into the bootloader and appears as a USB drive. Copy <b>firmware.uf2</b> onto it – it then restarts by itself.',
@@ -634,6 +645,7 @@ const TEXT = {
     dbgTx: 'Sent', dbgTxHint: 'from the browser to the beacon',
     dbgRx: 'Received', dbgRxHint: 'from the beacon to the browser',
     dbgNmea: 'Capture NMEA', dbgNmeaHint: 'also shows what a navigation app receives',
+    dbgAirHint: 'always transmits as flying, until switched off',
     clear: 'Clear', dbgEmpty: 'Nothing transferred yet.',
     dbgShow: 'Enable debug', dbgHide: 'Hide debug',
     searching: 'searching', charging: 'charging', noSensor: 'no sensor',
@@ -773,6 +785,7 @@ function dbgClear(){
 
 $('dbgBtn').onclick   = () => setDebug(!dbgOn);
 $('dbgNmea').onchange = () => listenNmea($('dbgNmea').checked);
+$('dbgAir').onchange  = () => send({ cmd: 'air', on: $('dbgAir').checked });
 $('dbgClear').onclick = dbgClear;
 
 redraw.push(() => {
@@ -889,6 +902,7 @@ function setConnected(on, name){
     chunk = CHUNK_MIN;
     keyTried = pairAsked = false;
     lastStatus = null;
+    $('dbgAir').checked = false;
     rxSeen.clear();
     renderReceptions();
   }
@@ -945,7 +959,7 @@ function onHello(m){
   hasMotion = m.mot !== false;
   if (m.fw){
     firmware = m.fw;
-    $('footVer').textContent = 'Breezedude Beacon ' + m.fw;
+    $('footVer').textContent = 'Breezedude Beacon ' + m.fw + (m.board ? ' · ' + m.board : '');
   }
   renderLink();
   if (m.v !== PROTOCOL) toast(t('versionMismatch'));
@@ -1064,8 +1078,22 @@ const chip = (label, on, count) =>
   '<span class="chip' + (on ? ' on' : '') + '"><span class=dot></span>' + label +
   (on && count !== undefined ? ' <span class=n>' + count + '</span>' : '') + '</span>';
 
+// The GNSS clock keys the FLARM cipher, so a wrong one makes the beacon
+// unreadable to everybody. Shown in the debug console, against this device's.
+let clockShown = 0;
+function showClock(m){
+  if (!dbgOn || !m.utc || Date.now() - clockShown < 10000) return;
+  clockShown = Date.now();
+  const off = m.utc - Date.now() / 1000;
+  dbg('·', 'UTC ' + new Date(m.utc * 1000).toISOString().slice(0, 19).replace('T', ' ') +
+           ' (' + (off >= 0 ? '+' : '') + off.toFixed(1) + ' s), geoid ' + m.geo + ' m');
+}
+
 function showStatus(m){
   lastStatus = m;
+  showClock(m);
+  // The device's own state: the switch ends there with every restart.
+  $('dbgAir').checked = !!m.air;
   const fix = !!m.fix;
   $('stFix').innerHTML = fix ? '<i class="led ok"></i>Fix'
                              : '<i class="led wait"></i><span class=dim>' + t('searching') + '</span>';
@@ -1241,7 +1269,7 @@ setInterval(() => {
 }, 5000);
 
 // ---- form ------------------------------------------------------------------
-const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','lbt','adslTable','gnssVrtc','rxOn','rxProto'];
+const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto'];
 const HEXF  = { vendor: 2, devId: 4, fVendor: 2, fDevId: 4, adslAddr: 6 };
 
 const hex   = (v, d) => '0x' + Number(v || 0).toString(16).toUpperCase().padStart(d, '0');

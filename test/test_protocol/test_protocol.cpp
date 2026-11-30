@@ -438,6 +438,119 @@ void test_flarm_decode_rejects_a_corrupted_frame() {
   TEST_ASSERT_FALSE(flarm::decodeFrame(frame, ref, t));
 }
 
+// Frames of another sender, recorded by a ground station in one sitting and
+// accepted by it. Which second they were sent in was found by trying: this is
+// the only one in 2026 in which all three decrypt to the station's position.
+constexpr uint32_t kRecordedUtc = 1785336169u;
+const uint8_t kRecorded[3][flarm::kPayloadBytes] = {
+    {0x33,0x05,0x53,0x20,0x5C,0x8F,0x3D,0xC1,0xB6,0x1B,0xFC,0x08,
+     0x8E,0xDC,0x78,0xB0,0x50,0xCC,0x04,0xFA,0x2E,0x2B,0x10,0x29},
+    {0x33,0x05,0x53,0x22,0x00,0x00,0x00,0x33,0xD4,0x41,0x91,0xFA,
+     0x15,0x47,0xCA,0xBA,0x57,0x4B,0x09,0x51,0xC3,0x2D,0xE6,0x9D},
+    {0x33,0x05,0x53,0x20,0x95,0x7B,0xF2,0xE7,0xE5,0x57,0x9B,0x4A,
+     0x47,0xAB,0x4B,0x42,0x76,0xB7,0xFC,0x66,0x19,0x46,0xB5,0xCC}};
+
+void frameFrom(const uint8_t payload[flarm::kPayloadBytes], uint8_t frame[flarm::kFrameBytes]) {
+  uint8_t full[flarm::kPayloadBytes + 2];
+  std::memcpy(full, payload, flarm::kPayloadBytes);
+  const uint16_t crc = crc16Ccitt(full, flarm::kPayloadBytes, 0x051E);
+  full[flarm::kPayloadBytes]     = uint8_t(crc >> 8);
+  full[flarm::kPayloadBytes + 1] = uint8_t(crc);
+  manchesterEncode(full, sizeof(full), frame);
+}
+
+// A round trip cannot tell a wrong cipher from a right one; these can.
+void test_flarm_decodes_recorded_frames() {
+  for (const auto& payload : kRecorded) {
+    uint8_t frame[flarm::kFrameBytes];
+    frameFrom(payload, frame);
+    flarm::Reference ref{47.9, 12.2, kRecordedUtc};
+    Traffic t;
+    TEST_ASSERT_TRUE(flarm::decodeFrame(frame, ref, t));
+    TEST_ASSERT_EQUAL_HEX32(0x530533u, t.address);
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, 47.89129, t.latitude);
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, 12.19416, t.longitude);
+    TEST_ASSERT_FLOAT_WITHIN(1.0f, 564.0f, t.altitude);
+    TEST_ASSERT_FLOAT_WITHIN(0.5f, 0.0f, t.groundSpeed);
+  }
+}
+
+// Every second of a few minutes, so the changes of key at 16 and 64 seconds
+// are all in it, with the receiver's clock a little off either way.
+void test_flarm_survives_the_change_of_key() {
+  for (auto fmt : {flarm::Format::V6, flarm::Format::V7}) {
+    for (uint32_t n = 0; n < 200; ++n) {
+      auto s = sampleState();
+      s.utcSeconds += n;
+      uint8_t frame[flarm::kFrameBytes];
+      flarm::buildFrame(s, fmt, frame);
+      for (int off = -2; off <= 2; ++off) {
+        flarm::Reference ref{s.latitude, s.longitude, s.utcSeconds + uint32_t(off)};
+        Traffic t;
+        TEST_ASSERT_TRUE(flarm::decodeFrame(frame, ref, t));
+        TEST_ASSERT_DOUBLE_WITHIN(0.0001, s.latitude, t.latitude);
+        TEST_ASSERT_DOUBLE_WITHIN(0.0001, s.longitude, t.longitude);
+      }
+    }
+  }
+}
+
+// 18 seconds is GPS time taken for UTC. Nothing of such a sender may come out
+// as a position, which for V7 takes more than the time bits.
+void test_flarm_rejects_a_wrong_clock() {
+  for (auto fmt : {flarm::Format::V6, flarm::Format::V7}) {
+    unsigned accepted = 0;
+    for (uint32_t n = 0; n < 4000; ++n) {
+      auto s = sampleState();
+      s.utcSeconds += n;
+      s.address = 0x100000u + n * 977u;
+      s.track   = float(n % 360);
+      uint8_t frame[flarm::kFrameBytes];
+      flarm::buildFrame(s, fmt, frame);
+      // V6 keys last 64 seconds, so it takes more than that to miss them all.
+      const uint32_t off = fmt == flarm::Format::V6 ? 180 : 18;
+      flarm::Reference ref{s.latitude, s.longitude, s.utcSeconds + off};
+      Traffic t;
+      if (flarm::decodeFrame(frame, ref, t)) ++accepted;
+    }
+    TEST_ASSERT_LESS_OR_EQUAL_UINT32(40, accepted);   // 1 %
+  }
+}
+
+void test_flarm_flight_state_is_the_callers() {
+  // A paraglider hovering in the wind: flying, no ground speed.
+  auto s = sampleState();
+  s.airborne = true;
+  uint8_t ground[flarm::kPayloadBytes], air[flarm::kPayloadBytes];
+  for (auto fmt : {flarm::Format::V6, flarm::Format::V7}) {
+    flarm::buildPayload(s, fmt, air);
+    s.airborne = false;
+    flarm::buildPayload(s, fmt, ground);
+    s.airborne = true;
+    TEST_ASSERT_NOT_EQUAL(0, std::memcmp(air, ground, sizeof(air)));
+  }
+}
+
+void test_geoid_separation() {
+  const char gga[] =
+      "$GNGGA,131159.000,4753.47740,N,01211.64960,E,1,12,0.8,517.3,M,46.9,M,,";
+  char line[120];
+  std::strcpy(line, gga);
+  const size_t len = nmea::finish(line, sizeof(line), std::strlen(line));
+  float geoid = 0.0f;
+  TEST_ASSERT_TRUE(nmea::geoidSeparation(line, len, geoid));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 46.9f, geoid);
+
+  line[60] ^= 1;                                  // damaged on the way
+  geoid = 1.0f;
+  TEST_ASSERT_FALSE(nmea::geoidSeparation(line, len, geoid));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, geoid);
+
+  std::strcpy(line, "$GNGGA,131159.000,,,,,0,00,99.9,,M,,M,,");   // no fix
+  const size_t empty = nmea::finish(line, sizeof(line), std::strlen(line));
+  TEST_ASSERT_FALSE(nmea::geoidSeparation(line, empty, geoid));
+}
+
 void test_flarm_decode_needs_the_right_time() {
   const auto s = sampleState();
   uint8_t frame[flarm::kFrameBytes] = {};
@@ -677,6 +790,11 @@ int main(int, char**) {
   RUN_TEST(test_flarm_v7_round_trip);
   RUN_TEST(test_flarm_decode_rejects_a_corrupted_frame);
   RUN_TEST(test_flarm_decode_needs_the_right_time);
+  RUN_TEST(test_flarm_decodes_recorded_frames);
+  RUN_TEST(test_flarm_survives_the_change_of_key);
+  RUN_TEST(test_flarm_rejects_a_wrong_clock);
+  RUN_TEST(test_flarm_flight_state_is_the_callers);
+  RUN_TEST(test_geoid_separation);
   RUN_TEST(test_fanet_tracking_round_trip);
   RUN_TEST(test_fanet_weather_decode);
   RUN_TEST(test_fanet_name_decode);

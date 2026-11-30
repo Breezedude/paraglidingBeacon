@@ -1,8 +1,10 @@
 // ===========================================================================
-//  Breezedude Beacon for the SenseCAP T1000-E
+//  Breezedude Beacon for the SenseCAP T1000-E and the MeshTracker X1
 // ---------------------------------------------------------------------------
 //  Transmits FANET, FLARM and ADS-L position reports, streams NMEA over
-//  Bluetooth LE and is configured entirely from a browser. The USB serial
+//  Bluetooth LE, can sound vario tones, and is configured entirely from a
+//  browser. One firmware for both boards, which it tells apart at start, see
+//  board.h. The USB serial
 //  port is diagnostic output only.
 // ===========================================================================
 
@@ -16,20 +18,24 @@
 
 #include "accel.h"
 #include "battery.h"
+#include "board.h"
 #include "ble_link.h"
+#include "buzzer.h"
 #include "config.h"
 #include "flight_state.h"
 #include "gnss_filter.h"
 #include "rx_cache.h"
-#include "pins_t1000e.h"
 #include "proto/ads_l.h"
 #include "proto/bits.h"
 #include "proto/fanet.h"
 #include "proto/flarm.h"
 #include "proto/nmea.h"
 #include "proto/report.h"
+#include "proto/sensor_nmea.h"
 #include "radio.h"
 #include "slot_clock.h"
+#include "vario_sensors.h"
+#include "vario_sound.h"
 
 namespace {
 
@@ -70,14 +76,23 @@ bool shuttingDown = false;
 bool wakeConfirmed = false;
 
 // Everything transmitted comes from the filter rather than straight from the
-// parser, so a jump or an altitude spike never reaches the air. Climb rate is
-// derived from the smoothed altitude; the board has no barometer.
+// parser, so a jump or an altitude spike never reaches the air. Its climb rate
+// comes from the smoothed altitude and is what a board without a barometer
+// reports; see reportedClimb().
 gnss::Filter gnssFilter;
 
 // Whether the device is walking or flying. FANET states this outright with two
 // different frame types and ADS-L with a flag, so it has to be decided rather
 // than guessed separately in each of them.
 flight::Detector flightState;
+
+// Debugging aid, switched from the page: transmit as if flying, so that
+// receivers which hide aircraft on the ground can be tested on the ground. Not
+// stored, so it ends with the next restart or when the device is switched off.
+bool forceAir = false;
+
+// What is transmitted, as opposed to what the detector found.
+bool sendAsAirborne() { return forceAir || flightState.airborne(); }
 
 // A fix older than this is stale. The receiver reports once a second, so this
 // tolerates a few missed messages before the fix counts as lost.
@@ -87,6 +102,11 @@ constexpr uint32_t kFixMaxAgeMs = 4000;
 // interrupting a pilot for. Only a loss that lasts is announced, and only such
 // a loss makes the return worth announcing either.
 constexpr uint32_t kFixLossGraceMs = 10000;
+
+// Sea level above the WGS84 ellipsoid, as the receiver reports it. FLARM and
+// ADS-L altitudes are above the ellipsoid, everything else here is above sea
+// level, a difference of 45 to 50 m around the Alps.
+float geoidM = 0.0f;
 
 // Assembles complete NMEA sentences so they can be forwarded intact.
 char    nmeaLine[100];
@@ -99,49 +119,6 @@ bool    lastFrameWasV7    = false;
 // satellites used in the fix, which is 0 while the receiver is acquiring.
 uint8_t gsvViewSats[4] = {0, 0, 0, 0};     // GP, GL, GA, BD
 bool    gsvViewSeen[4] = {false, false, false, false};
-
-// ---------------------------------------------------------------------------
-//  Buzzer
-// ---------------------------------------------------------------------------
-//  tone() offers no duty cycle control, so the PWM peripheral is driven
-//  directly. The piezo sits on a fixed pin, so this is not a true volume
-//  control, but the duty cycle does grade the level usefully. Fifty percent is
-//  loudest; the perceived scale is far from linear because the element is
-//  resonant.
-constexpr uint32_t kBuzzerToken = 0xB0BB1E00;
-
-void buzzerInit() {
-  HwPWM2.takeOwnership(kBuzzerToken);
-  HwPWM2.addPin(PIN_BUZZER);
-}
-
-void toneOn(uint16_t frequency, uint8_t volume) {
-  HwPWM2.stop();
-  HwPWM2.setClockDiv(PWM_PRESCALER_PRESCALER_DIV_16);   // 16 MHz / 16 = 1 MHz
-  uint32_t top = 1000000UL / frequency;
-  if (top > 32767) top = 32767;
-  HwPWM2.setMaxValue(uint16_t(top));
-  HwPWM2.writePin(PIN_BUZZER, uint16_t((top * volume) / 200));
-  HwPWM2.begin();
-}
-
-void toneOff() {
-  HwPWM2.stop();
-  pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, LOW);
-}
-
-void beepAt(uint16_t frequency, uint16_t ms, uint8_t volume) {
-  if (frequency == 0 || volume == 0) { delay(ms); return; }
-  toneOn(frequency, volume);
-  delay(ms);
-  toneOff();
-  delay(20);
-}
-
-void beep(uint16_t frequency, uint16_t ms) {
-  beepAt(frequency, ms, cfg.buzzerVol);
-}
 
 bool buttonPressed() { return digitalRead(PIN_BUTTON) == HIGH; }
 
@@ -161,11 +138,11 @@ bool fadeGreen(uint8_t from, uint8_t to, uint16_t ms, bool requireButton) {
     int duty = int(from) + (int(to) - int(from)) * int32_t(elapsed) / int32_t(ms);
     duty = constrain(duty, 0, 255);
 
-    digitalWrite(PIN_LED_RED, ((elapsed % 160) < 40) ? HIGH : LOW);
-    if (duty)       { digitalWrite(PIN_LED_GREEN, HIGH); delayMicroseconds(duty * 15); }
-    if (duty < 255) { digitalWrite(PIN_LED_GREEN, LOW);  delayMicroseconds((255 - duty) * 15); }
+    digitalWrite(board().ledRed, ((elapsed % 160) < 40) ? HIGH : LOW);
+    if (duty)       { digitalWrite(board().ledGreen, HIGH); delayMicroseconds(duty * 15); }
+    if (duty < 255) { digitalWrite(board().ledGreen, LOW);  delayMicroseconds((255 - duty) * 15); }
   }
-  digitalWrite(PIN_LED_RED, LOW);
+  digitalWrite(board().ledRed, LOW);
   return true;
 }
 
@@ -215,8 +192,8 @@ void shutdownIndication() {
     fadeGreen(from, to, spans[i], false);
   }
   toneOff();
-  digitalWrite(PIN_LED_GREEN, LOW);
-  digitalWrite(PIN_LED_RED, LOW);
+  digitalWrite(board().ledGreen, LOW);
+  digitalWrite(board().ledRed, LOW);
 }
 
 // ---------------------------------------------------------------------------
@@ -236,32 +213,39 @@ void driveOutput(uint8_t pin, uint8_t level) {
 // core before setup() gets to it, and the resistor bounds what can flow into a
 // chip that has no supply.
 void holdWithPull(uint8_t pin, bool high) {
+  if (pin >= PINS_COUNT) return;             // not on this board
   nrf_gpio_cfg_input(g_ADigitalPinMap[pin],
                      high ? NRF_GPIO_PIN_PULLUP : NRF_GPIO_PIN_PULLDOWN);
 }
 
 // Input buffer disconnected: draws nothing whatever the line does.
-void releasePin(uint8_t pin) { nrf_gpio_cfg_default(g_ADigitalPinMap[pin]); }
+void releasePin(uint8_t pin) {
+  if (pin < PINS_COUNT) nrf_gpio_cfg_default(g_ADigitalPinMap[pin]);
+}
 
 // Everything the board needs before any peripheral is started. The GNSS
 // receiver is left exactly as it was while the device was off, with only its
 // backup supply on, so that a press that does not lead to a start does not
 // disturb it.
 void boardInit() {
-  driveOutput(PIN_SENSOR_EN, LOW);
-  driveOutput(PIN_FLASH_EN, LOW);
-  driveOutput(PIN_ACC_EN, HIGH);
-  driveOutput(PIN_BUZZER_EN, HIGH);
+  const Board &b = board();
+  driveOutput(b.batteryAdcEnable, LOW);
+  driveOutput(b.flashPower, LOW);
+  driveOutput(b.sensorPower, HIGH);
+  driveOutput(b.buzzerEnable, HIGH);
+  driveOutput(b.hapticEnable, LOW);
+  driveOutput(b.rtcPower, LOW);
   driveOutput(PIN_BUZZER, LOW);
-  driveOutput(PIN_LED_GREEN, LOW);
-  driveOutput(PIN_LED_RED, LOW);
+  driveOutput(b.ledGreen, LOW);
+  driveOutput(b.ledRed, LOW);
+  driveOutput(b.ledBlue, LOW);
   pinMode(PIN_BUTTON, INPUT_PULLDOWN);         // the button is active high
 
-  driveOutput(PIN_GNSS_EN, LOW);
-  driveOutput(PIN_GNSS_RST, LOW);
-  driveOutput(PIN_GNSS_RINT, LOW);
-  driveOutput(PIN_GNSS_SINT, HIGH);
-  driveOutput(PIN_GNSS_VRTC, HIGH);
+  driveOutput(board().gnssEnable, LOW);
+  driveOutput(board().gnssReset, LOW);
+  driveOutput(board().gnssWakeInt, LOW);
+  driveOutput(board().gnssSleepInt, HIGH);
+  driveOutput(board().gnssBackup, HIGH);
 }
 
 // ---------------------------------------------------------------------------
@@ -323,10 +307,10 @@ float readBatteryPin() {
 
 // Blocking variant for start-up, where the answer decides what happens next.
 float measureBattery() {
-  digitalWrite(PIN_SENSOR_EN, HIGH);
+  digitalWrite(board().batteryAdcEnable, HIGH);
   delay(kSensorSettleMs);
   batteryVolts = readBatteryPin();
-  digitalWrite(PIN_SENSOR_EN, LOW);
+  digitalWrite(board().batteryAdcEnable, LOW);
   batterySampledMs = millis();
   batteryValid     = true;
   sensorOnSinceMs  = 0;
@@ -339,18 +323,18 @@ void batteryTick() {
   if (sensorOnSinceMs) {
     if (now - sensorOnSinceMs < kSensorSettleMs) return;
     batteryVolts = readBatteryPin();
-    digitalWrite(PIN_SENSOR_EN, LOW);
+    digitalWrite(board().batteryAdcEnable, LOW);
     batterySampledMs = now;
     batteryValid     = true;
     sensorOnSinceMs  = 0;
   } else if (!batteryValid || now - batterySampledMs >= kBatteryPeriodMs) {
-    digitalWrite(PIN_SENSOR_EN, HIGH);
+    digitalWrite(board().batteryAdcEnable, HIGH);
     sensorOnSinceMs = now ? now : 1;
   }
 }
 
 uint8_t batteryPercent(float volts) {
-  return battery::percentFromMillivolts(uint16_t(volts * 1000.0f + 0.5f));
+  return battery::percentFromMillivolts(uint16_t(volts * 1000.0f + 0.5f), board().batteryCurve);
 }
 
 // USB presence straight from the hardware register, which avoids guessing the
@@ -404,23 +388,29 @@ void shutDownBoard() {
   gnssStop(cfg.gnssVrtc);
   radio.shutdown();
 
-  // Accelerometer. Starting the bus enabled the pull-ups on both of its
-  // lines, and with the sensor unpowered they would go on feeding it through
-  // its inputs, so the lines are let go before the supply.
+  // Sensors. Starting the bus enabled the pull-ups on both of its lines, and
+  // with the sensors unpowered they would go on feeding them through their
+  // inputs, so the lines are let go before the supply.
+  varioSound.stop();
+  if (i2cUp) varioSensors.sleep();
   if (i2cUp) Wire.end();
   i2cUp = false;
-  releasePin(PIN_I2C_SDA);
-  releasePin(PIN_I2C_SCL);
-  holdWithPull(PIN_ACC_EN, false);
+  releasePin(board().i2cSda);
+  releasePin(board().i2cScl);
+  holdWithPull(board().sensorPower, false);
 
-  holdWithPull(PIN_SENSOR_EN, false);
-  holdWithPull(PIN_FLASH_EN, false);
+  holdWithPull(board().batteryAdcEnable, false);
+  holdWithPull(board().flashPower, false);
 
   HwPWM2.stop();
   holdWithPull(PIN_BUZZER, false);
-  holdWithPull(PIN_BUZZER_EN, false);
-  holdWithPull(PIN_LED_GREEN, false);
-  holdWithPull(PIN_LED_RED, false);
+  holdWithPull(board().buzzerEnable, false);
+  holdWithPull(board().ledGreen, false);
+  holdWithPull(board().ledRed, false);
+  holdWithPull(board().ledBlue, false);
+  holdWithPull(board().hapticEnable, false);
+  holdWithPull(board().rtcPower, false);
+  releasePin(board().gnssPps);
 }
 
 void armButtonWake() {
@@ -544,13 +534,13 @@ bool wakeGesture() {
     const uint8_t to   = uint8_t(uint32_t(i + 1) * 255 / 3);
     if (!fadeGreen(from, to, hold / 3, true)) {
       toneOff();
-      digitalWrite(PIN_LED_GREEN, LOW);
-      digitalWrite(PIN_LED_RED, LOW);
+      digitalWrite(board().ledGreen, LOW);
+      digitalWrite(board().ledRed, LOW);
       return false;
     }
   }
   toneOff();
-  digitalWrite(PIN_LED_GREEN, HIGH);
+  digitalWrite(board().ledGreen, HIGH);
   wakeConfirmed = true;
   return true;
 }
@@ -665,18 +655,18 @@ void gnssEnter(GnssPhase phase) {
 }
 
 void gnssStart() {
-  driveOutput(PIN_GNSS_VRTC, HIGH);
-  driveOutput(PIN_GNSS_RST, LOW);            // high holds the receiver in reset
-  driveOutput(PIN_GNSS_SINT, HIGH);
-  driveOutput(PIN_GNSS_RINT, LOW);
+  driveOutput(board().gnssBackup, HIGH);
+  driveOutput(board().gnssReset, LOW);            // high holds the receiver in reset
+  driveOutput(board().gnssSleepInt, HIGH);
+  driveOutput(board().gnssWakeInt, LOW);
   // Driven by the receiver. Left floating it picks up noise.
-  pinMode(PIN_GNSS_RESETB, INPUT_PULLUP);
+  pinMode(board().gnssResetOut, INPUT_PULLUP);
 
   Serial1.setPins(PIN_GNSS_MCU_RX, PIN_GNSS_MCU_TX);
   Serial1.begin(GNSS_BAUD);
   gnssUartUp = true;
 
-  driveOutput(PIN_GNSS_EN, HIGH);
+  driveOutput(board().gnssEnable, HIGH);
   gnssEnter(GnssPhase::PowerUp);
 }
 
@@ -686,13 +676,13 @@ void gnssTick() {
   switch (gnssPhase) {
     case GnssPhase::PowerUp:
       if (elapsed < 50) break;
-      digitalWrite(PIN_GNSS_RINT, HIGH);     // leave backup mode
+      digitalWrite(board().gnssWakeInt, HIGH);     // leave backup mode
       gnssEnter(GnssPhase::WakePulse);
       break;
 
     case GnssPhase::WakePulse:
       if (elapsed < 3) break;
-      digitalWrite(PIN_GNSS_RINT, LOW);
+      digitalWrite(board().gnssWakeInt, LOW);
       gnssEnter(GnssPhase::Settle);
       break;
 
@@ -760,17 +750,17 @@ void gnssStop(bool keepBackup) {
     delay(50);
   }
 
-  digitalWrite(PIN_GNSS_EN, LOW);
+  digitalWrite(board().gnssEnable, LOW);
   if (gnssUartUp) gnssUartStop();
   gnssUartUp = false;
   gnssPhase  = GnssPhase::Off;
 
-  holdWithPull(PIN_GNSS_EN, false);
-  holdWithPull(PIN_GNSS_RST, false);
-  holdWithPull(PIN_GNSS_RINT, false);        // a high level would wake it
-  holdWithPull(PIN_GNSS_SINT, false);
-  holdWithPull(PIN_GNSS_VRTC, keepBackup);
-  releasePin(PIN_GNSS_RESETB);
+  holdWithPull(board().gnssEnable, false);
+  holdWithPull(board().gnssReset, false);
+  holdWithPull(board().gnssWakeInt, false);        // a high level would wake it
+  holdWithPull(board().gnssSleepInt, false);
+  holdWithPull(board().gnssBackup, keepBackup);
+  releasePin(board().gnssResetOut);
 }
 
 // How often a device that is lying still still transmits.
@@ -778,11 +768,15 @@ constexpr uint32_t kIdleTrackingMs = 10000;
 
 bool haveFix();   // defined below, after pollGnss()
 
-// Movement, as far as it can be told without a GNSS fix: either the
-// accelerometer is absent, or it reported motion within the last fifteen
-// seconds.
+// Whether anything can tell movement: the T1000-E's accelerometer, or on the
+// X1 the IMU or, until that is fitted, the barometer.
+bool motionSensing() { return accel.ok() || varioSensors.motionOk(); }
+
+// Movement, as far as it can be told without a GNSS fix: either nothing can
+// sense it, or something reported motion within the last fifteen seconds.
+// Transmitting as if flying means at the full rate, too.
 bool motionActive() {
-  return !accel.ok() || (millis() - lastMotionMs < 15000UL);
+  return forceAir || !motionSensing() || (millis() - lastMotionMs < 15000UL);
 }
 
 // While the device lies still it still reports, just rarely, so a pilot on the
@@ -823,6 +817,7 @@ void pollGnss() {
       // best available mark for where the UTC second started.
       if (nmeaLen > 6 && !memcmp(nmeaLine + 3, "GGA", 3)) {
         utcClock.onReport(millis());
+        nmea::geoidSeparation(nmeaLine, nmeaLen, geoidM);
       }
       // Only the sentences cockpit applications need. The full GNSS stream
       // exceeds what the BLE link can carry and would starve the responses.
@@ -877,6 +872,14 @@ uint8_t satsInView() {
                  gsvViewSats[2] + gsvViewSats[3]);
 }
 
+// The climb rate to report and to play: the barometer's once it has settled,
+// otherwise the one derived from the GNSS altitude.
+float reportedClimb() {
+  return varioSensors.climbValid() ? varioSensors.climbMs() : gnssFilter.position().climbRate;
+}
+
+bool reportedClimbValid() { return varioSensors.climbValid() || haveFix(); }
+
 // ---------------------------------------------------------------------------
 //  Transmission
 // ---------------------------------------------------------------------------
@@ -915,13 +918,13 @@ void sendFanet() {
 
   if (nameDue) {
     len = proto::fanet::buildName(id, cfg.pilot, frame);
-  } else if (flightState.airborne()) {
+  } else if (sendAsAirborne()) {
     proto::fanet::State s;
     s.latitude       = fix.latitude;
     s.longitude      = fix.longitude;
     s.altitude       = fix.altitude;
     s.groundSpeed    = fix.groundSpeed * 3.6f;      // m/s to km/h
-    s.climbRate      = fix.climbRate;
+    s.climbRate      = reportedClimb();
     s.track          = fix.track;
     s.aircraft       = proto::fanet::Aircraft(cfg.acType);
     s.onlineTracking = cfg.online;
@@ -1006,10 +1009,11 @@ void sendFlarm() {
   proto::flarm::State s;
   s.latitude    = fix.latitude;
   s.longitude   = fix.longitude;
-  s.altitude    = fix.altitude;
+  s.altitude    = fix.altitude + geoidM;
   s.groundSpeed = fix.groundSpeed;
-  s.climbRate   = fix.climbRate;
+  s.climbRate   = reportedClimb();
   s.track       = fix.track;
+  s.airborne    = sendAsAirborne();
   s.address     = (uint32_t(cfg.flarmVendor) << 16) | cfg.flarmDevId;
   s.aircraft    = flarmAircraft(cfg.acType);
   s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
@@ -1074,9 +1078,9 @@ void sendAdsl() {
   proto::ads_l::State s;
   s.latitude    = fix.latitude;
   s.longitude   = fix.longitude;
-  s.altitude    = fix.altitude;
+  s.altitude    = fix.altitude + geoidM;
   s.groundSpeed = fix.groundSpeed;
-  s.climbRate   = fix.climbRate;
+  s.climbRate   = reportedClimb();
   s.track       = fix.track;
   s.addressTable = cfg.adslTable;
   s.address      = cfg.adslAddr ? cfg.adslAddr
@@ -1085,7 +1089,7 @@ void sendAdsl() {
   s.timestamp   = adslTimestamp(toUnixTime(gps.date.year(), gps.date.month(),
                                            gps.date.day(), gps.time.hour(),
                                            gps.time.minute(), gps.time.second()));
-  s.flightState = flightState.airborne() ? 2 : 1;   // spec G.1.2
+  s.flightState = sendAsAirborne() ? 2 : 1;   // spec G.1.2
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   proto::ads_l::buildFrame(s, frame);
@@ -1118,10 +1122,21 @@ void checkAutoOff() {
     }
   }
 
-  // Only active while the sensor actually answers. A silent sensor looks like
+  // Only active while a sensor actually answers. A silent sensor looks like
   // no movement and must never shut the device down by itself.
-  if (cfg.autoOffMin && accel.ok()) {
-    if (accel.motionSince()) lastMotionMs = millis();
+  //
+  // Without an accelerometer or IMU the barometer stands in, and it cannot
+  // see walking on level ground; there the GNSS speed does. Both are read
+  // every pass so that neither holds its movement over to the next.
+  bool moved = accel.ok() && accel.motionSince();
+  if (varioSensors.motionSince()) moved = true;
+  if (!accel.ok() && !varioSensors.hasImu() && haveFix() &&
+      gnssFilter.position().groundSpeed > 1.0f) {
+    moved = true;
+  }
+  if (moved) lastMotionMs = millis();
+
+  if (cfg.autoOffMin && motionSensing()) {
     if (millis() - lastMotionMs >= uint32_t(cfg.autoOffMin) * 60000UL) {
       shutdownIndication();
       enterSystemOff();
@@ -1142,8 +1157,8 @@ void updateLeds() {
   static uint32_t lostSinceMs   = 0;
 
   if (shuttingDown) {
-    digitalWrite(PIN_LED_GREEN, LOW);
-    digitalWrite(PIN_LED_RED, LOW);
+    digitalWrite(board().ledGreen, LOW);
+    digitalWrite(board().ledRed, LOW);
     return;
   }
 
@@ -1153,8 +1168,8 @@ void updateLeds() {
   // only thing the device needs from the user at that moment.
   if (bleAuthPending()) {
     const bool on = (now % 400) < 200;
-    digitalWrite(PIN_LED_GREEN, on ? HIGH : LOW);
-    digitalWrite(PIN_LED_RED,   on ? LOW : HIGH);
+    digitalWrite(board().ledGreen, on ? HIGH : LOW);
+    digitalWrite(board().ledRed,   on ? LOW : HIGH);
     return;
   }
 
@@ -1165,7 +1180,7 @@ void updateLeds() {
     // A short dropout stays silent in both directions.
     if (!everHadFix || lossAnnounced) {
       melodyFix();
-      digitalWrite(PIN_LED_RED, LOW);
+      digitalWrite(board().ledRed, LOW);
     }
     everHadFix    = true;
     lossAnnounced = false;
@@ -1189,11 +1204,11 @@ void updateLeds() {
 
   if (!fix) {
     const bool redBeat = (now % 500) >= 60;   // red blinks out twice a second
-    digitalWrite(PIN_LED_RED, redBeat ? HIGH : LOW);
+    digitalWrite(board().ledRed, redBeat ? HIGH : LOW);
 
     uint8_t satellites = satsInView();
     if (satellites > 12) satellites = 12;
-    if (satellites == 0) { digitalWrite(PIN_LED_GREEN, HIGH); return; }
+    if (satellites == 0) { digitalWrite(board().ledGreen, HIGH); return; }
 
     // Against amber a green blink would be invisible, so the count shows as
     // short dark gaps instead. Both colours go out for a gap: with only the
@@ -1201,33 +1216,59 @@ void updateLeds() {
     const uint8_t pulses = uint8_t(satellites * 2);
     if (step < pulses) {
       const bool gap = (step % 2) == 0;
-      digitalWrite(PIN_LED_GREEN, gap ? LOW : HIGH);
-      if (gap) digitalWrite(PIN_LED_RED, LOW);
+      digitalWrite(board().ledGreen, gap ? LOW : HIGH);
+      if (gap) digitalWrite(board().ledRed, LOW);
       if (now - phaseMs >= (gap ? 110u : 190u)) { phaseMs = now; ++step; }
     } else {
-      digitalWrite(PIN_LED_GREEN, HIGH);
+      digitalWrite(board().ledGreen, HIGH);
       if (now - phaseMs >= 1500u) { phaseMs = now; step = 0; }
     }
     return;
   }
 
-  digitalWrite(PIN_LED_RED, LOW);
+  digitalWrite(board().ledRed, LOW);
   step = 0;
   // A real transmission is a longer flash; while the device lies still, a very
   // short blink every second keeps it visibly alive between the ten-second
   // idle transmissions.
   const bool txGlow   = txFlashMs && (now - txFlashMs) < 150;
   const bool idleBeat = !motionActive() && ((now % 1000) < 25);
-  digitalWrite(PIN_LED_GREEN, (txGlow || idleBeat) ? HIGH : LOW);
+  digitalWrite(board().ledGreen, (txGlow || idleBeat) ? HIGH : LOW);
 }
 
 // ---------------------------------------------------------------------------
 //  Button
 // ---------------------------------------------------------------------------
-//  Short press reports status. Holding three seconds plays the shutdown
-//  melody; releasing after it powers the device off. Holding on only
-//  postpones that.
+//  Short press reports status, two short presses in quick succession switch
+//  the vario tones on or off. Holding three seconds plays the shutdown melody;
+//  releasing after it powers the device off. Holding on only postpones that.
+//
+//  A single press is answered once it is clear no second one follows, which
+//  delays its beep by the double tap window.
 constexpr uint32_t kShutdownHoldMs = 3000;
+constexpr uint32_t kShortPressMs   = 1000;
+constexpr uint32_t kDoubleTapMs    = 350;
+
+void announceVario(bool on) {
+  if (on) { beep(1000, 60); beep(1500, 60); beep(2000, 90); }
+  else    { beep(2000, 60); beep(1500, 60); beep(1000, 90); }
+}
+
+// The vario mode as last acted on, so a change arriving from the page is
+// noticed in onConfigChanged().
+bool varioApplied = false;
+
+// The mode is a setting like any other: it is stored, and every configuration
+// client is told, so the page never shows a stale switch.
+void setVario(bool on) {
+  if (cfg.vario == on) return;
+  cfg.vario = on;
+  varioApplied = on;
+  cfgMarkDirty();
+  bleSendConfig();
+  if (on) varioSound.startTrial();
+  else    varioSound.stop();
+}
 
 void handleButton() {
   static bool     previous = false;
@@ -1235,6 +1276,8 @@ void handleButton() {
   static bool     armed = false;
   static bool     released = false;
   static bool     usedForPairing = false;
+  static uint32_t tapReleasedAt = 0;    // a short press waiting for a second one
+  static bool     secondTap = false;
 
   const bool now = buttonPressed();
 
@@ -1249,6 +1292,11 @@ void handleButton() {
     pressedAt = millis();
     armed = false;
     usedForPairing = false;
+    secondTap = tapReleasedAt && millis() - tapReleasedAt < kDoubleTapMs;
+    tapReleasedAt = 0;
+
+    // The press squeezes the case, and the barometer sees that as a jump.
+    varioSensors.holdBaro();
 
     if (bleAuthPending()) {
       // A client waiting for confirmation is answered on the press itself,
@@ -1258,6 +1306,7 @@ void handleButton() {
       // over the air, so while one is waiting the press means this and
       // nothing else.
       usedForPairing = true;
+      secondTap = false;
       beep(2200, 25);
       if (bleAuthConfirm()) melodyPaired();
       else                  melodyRefuse();
@@ -1272,10 +1321,21 @@ void handleButton() {
   if (!now && previous) {
     if (armed) {
       enterSystemOff();
-    } else if (!usedForPairing && millis() - pressedAt < 1000) {
-      beep(1500, 80);
-      bleSendStatus();
+    } else if (!usedForPairing && millis() - pressedAt < kShortPressMs) {
+      if (secondTap) {
+        setVario(!cfg.vario);
+        announceVario(cfg.vario);
+      } else {
+        tapReleasedAt = millis() | 1;   // never 0, which means none waiting
+      }
     }
+    secondTap = false;
+  }
+
+  if (!now && tapReleasedAt && millis() - tapReleasedAt >= kDoubleTapMs) {
+    tapReleasedAt = 0;
+    beep(1500, 80);
+    bleSendStatus();
   }
   previous = now;
 }
@@ -1496,6 +1556,7 @@ void pollRadio() {
 
       Traffic t;
       if (proto::flarm::decodeFrame(frame, ref, t)) {
+        t.altitude -= geoidM;
         t.rssi = radio.lastRssi();
         reportTraffic(t);
       }
@@ -1533,7 +1594,7 @@ void pollRadio() {
       t.addressType = adslToNmeaAddressType(d.addressTable);
       t.latitude    = d.latitude;
       t.longitude   = d.longitude;
-      t.altitude    = d.altitude;
+      t.altitude    = d.altitude - geoidM;
       t.groundSpeed = d.groundSpeed;
       t.climbRate   = d.climbRate;
       t.track       = d.track;
@@ -1564,6 +1625,51 @@ void sendRxStatus() {
 }
 
 // ---------------------------------------------------------------------------
+//  Vario
+// ---------------------------------------------------------------------------
+//  Flight software takes pressure and climb from $LK8EX1, ten times a second,
+//  which is what external varios send. Only with a barometer: without one
+//  there is nothing the phone does not know already from the GNSS stream.
+//  With an IMU, attitude and acceleration follow in $PCPROBE five times a
+//  second. That sentence is LK8000's; XCTrack accepts it, but what it does
+//  with it is not documented, so it is experimental here.
+void sendSensorSentences() {
+  static uint32_t lastBaroMs = 0, lastAttitudeMs = 0;
+  const uint32_t now = millis();
+  const int battery = batteryValid ? int(batteryPercent(batteryVolts)) : -1;
+  char line[100];
+
+  if (varioSensors.climbValid() && now - lastBaroMs >= 100) {
+    lastBaroMs = now;
+    nmea::Barometric b;
+    b.pressureValid    = true;
+    b.pressurePa       = varioSensors.pressurePa();
+    b.altitudeM        = varioSensors.pressureAltitudeM();
+    b.climbValid       = true;
+    b.climbMs          = varioSensors.climbMs();
+    b.temperatureValid = true;
+    b.temperatureC     = varioSensors.temperatureC();
+    b.batteryPercent   = battery;
+    emitSentence(line, nmea::buildLk8ex1(line, sizeof(line), b));
+  }
+
+  if (varioSensors.attitudeValid() && now - lastAttitudeMs >= 200) {
+    lastAttitudeMs = now;
+    nmea::Attitude a;
+    varioSensors.attitude(a.q);
+    varioSensors.accelG(a.accelG);
+    a.temperatureC   = varioSensors.temperatureC();
+    a.batteryPercent = battery;
+    emitSentence(line, nmea::buildPcprobe(line, sizeof(line), a));
+  }
+}
+
+void varioTick() {
+  if (!cfg.vario) return;
+  varioSound.tick(reportedClimb(), reportedClimbValid(), flightState.airborne(), cfg.buzzerVol);
+}
+
+// ---------------------------------------------------------------------------
 //  Callbacks for the BLE layer
 // ---------------------------------------------------------------------------
 void fillStatus(LiveStatus& st) {
@@ -1574,7 +1680,7 @@ void fillStatus(LiveStatus& st) {
   st.lon        = fix.longitude;
   st.altM       = fix.altitude;
   st.speedKmh   = fix.groundSpeed * 3.6f;
-  st.climbMs    = fix.climbRate;
+  st.climbMs    = reportedClimb();
   st.headingDeg = fix.track;
   st.battV      = batteryVolts;
   st.battPct    = batteryPercent(st.battV);
@@ -1586,9 +1692,17 @@ void fillStatus(LiveStatus& st) {
   st.txBusy     = radio.busyCount();
   st.flarmState = radio.lastStatus();
   st.flarmV7    = lastFrameWasV7;
-  st.motionOk   = accel.ok();
+  st.motionOk   = motionSensing();
   st.noMotionS  = (millis() - lastMotionMs) / 1000UL;
   st.radioOk    = radio.ready();
+  st.forceAir   = forceAir;
+  st.utc        = gnssUnixTime();
+  st.geoidM     = geoidM;
+  st.board      = board().name;
+  st.baro       = varioSensors.hasBaro();
+  st.imu        = varioSensors.hasImu();
+  st.mag        = varioSensors.hasMag();
+  st.flashBytes = boardFlashBytes();
 }
 
 // A client that has not been confirmed is asking to configure the device.
@@ -1606,16 +1720,26 @@ void onAuthPrompt() {
 }
 
 void onConfigChanged() {
+  // Switched on from the page: the same trial as with the button.
+  if (cfg.vario != varioApplied) {
+    if (cfg.vario) varioSound.startTrial();
+    else           varioSound.stop();
+    varioApplied = cfg.vario;
+  }
   radio.setTxPower(cfg.txPower);
   radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
   radio.listen(wantedRxMode());
 }
 void onBeepRequest(uint8_t volume) { beepAt(1400, 180, volume); }
+void onForceAir(bool on) { forceAir = on; }
 
 }  // namespace
 
 // ===========================================================================
 void setup() {
+  // Before anything else: several pins mean different things on the two
+  // boards, and the radio is the one part that can say which this is.
+  boardDetect();
   boardInit();
   watchdogStart();
 
@@ -1664,10 +1788,16 @@ void setup() {
 
   gnssStart();
 
-  Wire.setPins(PIN_I2C_SDA, PIN_I2C_SCL);
+  Wire.setPins(board().i2cSda, board().i2cScl);
   Wire.begin();
   i2cUp = true;
-  const bool motionOk = accel.begin();
+  const bool accelOk = accel.begin();
+  varioSensors.begin();
+  varioSound.begin();
+  // Already on at power-up: the trial says so, as switching it on would.
+  varioApplied = cfg.vario;
+  if (cfg.vario) varioSound.startTrial();
+  const bool motionOk = accelOk || varioSensors.motionOk();
   lastMotionMs = millis();
 
   const bool radioOk = radio.begin(cfg.txPower);
@@ -1683,14 +1813,22 @@ void setup() {
   bleSetAuthPromptCb(onAuthPrompt);
   bleSetReplayCb(replayReceptions);
   bleSetBeepCb(onBeepRequest);
+  bleSetForceAirCb(onForceAir);
 
   if (!wakeConfirmed) {
-    digitalWrite(PIN_LED_GREEN, HIGH);
+    digitalWrite(board().ledGreen, HIGH);
     melodyOn();
   }
-  digitalWrite(PIN_LED_GREEN, LOW);
+  digitalWrite(board().ledGreen, LOW);
 
   Serial.printf("\r\n=== Breezedude Beacon %s ===\r\n", FW_VERSION);
+  const uint8_t *reply = boardRadioReply();
+  Serial.printf("Board    : %s (radio reply %02X %02X %02X %02X %02X)\r\n", board().name,
+                reply[0], reply[1], reply[2], reply[3], reply[4]);
+  Serial.printf("Flash    : %lu bytes\r\n", (unsigned long)boardFlashBytes());
+  Serial.printf("Sensors  : accel %s, baro %s, imu %s, mag %s\r\n", accelOk ? "yes" : "no",
+                varioSensors.hasBaro() ? "yes" : "no", varioSensors.hasImu() ? "yes" : "no",
+                varioSensors.hasMag() ? "yes" : "no");
   Serial.printf("BLE name : %s\r\n", name);
   Serial.printf("Radio    : %s (status %d)\r\n",
                 radioOk ? "ok" : "FAILED", radio.lastStatus());
@@ -1713,6 +1851,9 @@ void loop() {
   sendAdsl();
   pollRadio();
   sendRxStatus();
+  varioSensors.poll();
+  sendSensorSentences();
+  varioTick();
   updateLeds();
 
   if (millis() - lastStatusMs >= 1000) {

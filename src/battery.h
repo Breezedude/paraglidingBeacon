@@ -12,7 +12,11 @@
 
 namespace battery {
 
-// 0..100, interpolated along the open circuit voltage curve of the cell.
+// 0..100, interpolated along the open circuit voltage curve of the cell:
+// millivolts at 100, 90, ... 0 percent.
+uint8_t percentFromMillivolts(uint16_t millivolts, const uint16_t curve[11]);
+
+// The same for the T1000-E's cell.
 uint8_t percentFromMillivolts(uint16_t millivolts);
 
 }  // namespace battery

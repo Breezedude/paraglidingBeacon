@@ -87,6 +87,9 @@ void cfgSetDefaults() {
   // rather than 36 s. Without it FANET has to be thinned out to stay in 1 %.
   cfg.lbt     = true;
 
+  // Vario tones are a choice, switched on in the page or by a double tap.
+  cfg.vario   = false;
+
   // Reception is off by default. Listening keeps the radio powered
   // continuously, which is the single largest draw on this board.
   cfg.rxOn    = false;
@@ -117,6 +120,7 @@ void cfgToJson(JsonObject o) {
   o["nameMs"]   = cfg.nameMs;
   o["txPower"]  = cfg.txPower;
   o["lbt"]      = cfg.lbt;
+  o["vario"]    = cfg.vario;
   o["rxOn"]     = cfg.rxOn;
   o["rxProto"]  = cfg.rxProto;
 }
@@ -202,6 +206,7 @@ void cfgApplyJson(JsonObjectConst o) {
   if (o["txPower"].is<int>())  cfg.txPower  = constrain((int)o["txPower"], -9, 22);
   if (!o["rxOn"].isNull())     cfg.rxOn     = jsonBool(o["rxOn"]);
   if (!o["lbt"].isNull())      cfg.lbt      = jsonBool(o["lbt"]);
+  if (!o["vario"].isNull())    cfg.vario    = jsonBool(o["vario"]);
   if (o["rxProto"].is<int>())  cfg.rxProto  = (uint8_t)constrain((int)o["rxProto"], 0, 2);
 
   s_dirty   = true;
@@ -351,6 +356,11 @@ void cfgClientAdd(const uint8_t key[CLIENT_KEY_LEN]) {
     memcpy(cfg.clientKeys[CLIENT_MAX - 1], key, CLIENT_KEY_LEN);
   }
 
+  s_dirty   = true;
+  s_dirtyMs = millis();
+}
+
+void cfgMarkDirty() {
   s_dirty   = true;
   s_dirtyMs = millis();
 }

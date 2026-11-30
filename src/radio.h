@@ -1,11 +1,12 @@
 #pragma once
 // ===========================================================================
-//  LR1110 transceiver
+//  Transceiver
 // ---------------------------------------------------------------------------
 //  One radio serves all three protocols, so the modem is switched between LoRa
 //  and FSK many times a second. This class owns that state and takes finished
 //  frames from the protocol layer; it does not know how they were built, nor
-//  when they are due.
+//  when they are due. Which chip it talks to, LR1110 or LR2021, is behind
+//  ChipDriver (radio_chip.h).
 // ===========================================================================
 
 #include <Arduino.h>
@@ -13,15 +14,7 @@
 #include <SPI.h>
 
 #include "airtime.h"
-
-// The library changes modem by resetting the chip, which costs a third of a
-// second each time. Switching the packet type is a single command, but one the
-// library keeps to itself, so it is made reachable here.
-class Lr1110Modem : public LR1110 {
- public:
-  using LR1110::LR1110;
-  using LR11x0::setPacketType;
-};
+#include "radio_chip.h"
 
 class Radio {
  public:
@@ -84,15 +77,14 @@ class Radio {
   bool initChip();
   bool select(Mode mode, float frequencyMhz);
   bool apply(Mode mode, float frequencyMhz);
-  bool applyLora(float frequencyMhz);
-  bool applyFsk(const uint8_t* syncWord, size_t airBytes, float frequencyMhz);
   Result send(Mode mode, float frequencyMhz, const uint8_t* data, size_t len,
               uint32_t costUs, uint32_t reserveUs);
   bool channelClear();
   bool resumeReceive();
 
   SPIClass    spi_;
-  Lr1110Modem radio_;
+  Module      module_;
+  ChipDriver* chip_       = nullptr;   // made in begin(), once the board is known
   Mode     mode_       = Mode::None;   // what the modem is configured for
   float    frequency_  = 0.0f;
   int8_t   power_      = 14;

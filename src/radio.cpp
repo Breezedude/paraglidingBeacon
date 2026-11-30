@@ -2,7 +2,7 @@
 
 #include <nrf_gpio.h>
 
-#include "pins_t1000e.h"
+#include "board.h"
 #include "proto/bits.h"
 #include "proto/ads_l.h"
 #include "proto/flarm.h"
@@ -17,29 +17,8 @@
 namespace {
 
 // ---- board ----------------------------------------------------------------
-// The crystal oscillator is supplied from the chip's DIO3.
+// The crystal oscillator is supplied from the chip's DIO3, on both boards.
 constexpr float kTcxoVoltage = 1.6f;
-
-// The antenna switch is driven by four of the chip's own pins and has to be
-// told what to do in every mode. Left unconfigured the pins float, the switch
-// connects nothing in particular, and the radio transmits and receives through
-// whatever leaks across it: enough for a bench test next to a ground station,
-// and a fraction of the range everywhere else.
-const uint32_t kRfSwitchPins[Module::RFSWITCH_MAX_PINS] = {
-    RADIOLIB_LR11X0_DIO5, RADIOLIB_LR11X0_DIO6,
-    RADIOLIB_LR11X0_DIO7, RADIOLIB_LR11X0_DIO8, RADIOLIB_NC};
-
-const Module::RfSwitchMode_t kRfSwitchTable[] = {
-    // mode               DIO5  DIO6  DIO7  DIO8
-    {LR11x0::MODE_STBY,  {LOW,  LOW,  LOW,  LOW}},
-    {LR11x0::MODE_RX,    {HIGH, LOW,  LOW,  HIGH}},
-    {LR11x0::MODE_TX,    {HIGH, HIGH, LOW,  HIGH}},   // low power amplifier
-    {LR11x0::MODE_TX_HP, {LOW,  HIGH, LOW,  HIGH}},   // high power amplifier
-    {LR11x0::MODE_TX_HF, {LOW,  LOW,  LOW,  LOW}},
-    {LR11x0::MODE_GNSS,  {LOW,  LOW,  HIGH, LOW}},
-    {LR11x0::MODE_WIFI,  {LOW,  LOW,  LOW,  LOW}},
-    END_OF_MODE_TABLE,
-};
 
 // ---- FANET: LoRa ------------------------------------------------------------
 constexpr float   kFanetFrequency  = 868.2f;  // MHz
@@ -69,6 +48,14 @@ constexpr uint8_t kAdslSyncWord[] = {0x55, 0x99, 0x95, 0xA6,
 
 constexpr size_t kFlarmAirBytes = proto::flarm::kFrameBytes;
 constexpr size_t kAdslAirBytes  = 2 * proto::ads_l::kFrameBytes;
+
+const LoraSettings kFanet = {kFanetFrequency, kFanetBandwidth, kFanetSpreading,
+                             kFanetCodingRate, kFanetSyncWord, kFanetPreamble};
+
+FskSettings fskFor(const uint8_t* syncWord, size_t airBytes, float frequencyMhz) {
+  return {frequencyMhz, kFskBitrate, kFskDeviation, kFskBandwidth, kFskPreamble,
+          syncWord, 8, uint8_t(airBytes)};
+}
 
 // ---- sharing the band, see airtime.h ----------------------------------------
 // Time on air of the slotted frames, which have a fixed length.
@@ -103,11 +90,12 @@ unsigned channelOf(float frequencyMhz) { return frequencyMhz > 868.3f ? 1U : 0U;
 
 Radio::Radio()
     : spi_(NRF_SPIM2, PIN_LR_MISO, PIN_LR_SCK, PIN_LR_MOSI),
-      radio_(new Module(PIN_LR_NSS, PIN_LR_IRQ, PIN_LR_RST, PIN_LR_BUSY, spi_)) {}
+      module_(PIN_LR_NSS, PIN_LR_IRQ, PIN_LR_RST, PIN_LR_BUSY, spi_) {}
 
 // ---------------------------------------------------------------------------
 bool Radio::begin(int8_t txPower) {
   power_ = txPower;
+  if (!chip_) chip_ = makeChipDriver(board().radio, &module_);
   spi_.begin();
   ready_ = initChip();
   return ready_;
@@ -124,19 +112,8 @@ bool Radio::initChip() {
   chipUp_ = false;
   mode_   = Mode::None;
 
-  status_ = radio_.begin(kFanetFrequency, kFanetBandwidth, kFanetSpreading,
-                         kFanetCodingRate, kFanetSyncWord, power_,
-                         kFanetPreamble, kTcxoVoltage);
-  if (status_ != RADIOLIB_ERR_NONE) return false;
-
-  radio_.setRfSwitchTable(kRfSwitchPins, kRfSwitchTable);
-
-  // The board carries the inductor for the chip's switching regulator. The
-  // library selects the linear one, which roughly doubles the receive current.
-  status_ = radio_.setRegulatorDCDC();
-  if (status_ != RADIOLIB_ERR_NONE) return false;
-
-  status_ = radio_.setCRC(1);
+  if (!chip_) return false;
+  status_ = chip_->begin(kFanet, power_, kTcxoVoltage);
   if (status_ != RADIOLIB_ERR_NONE) return false;
 
   chipUp_    = true;
@@ -151,60 +128,27 @@ bool Radio::initChip() {
 //  Every setting is sent again on each switch rather than only the ones that
 //  differ. Changing the packet type resets the modulation and packet
 //  parameters inside the chip, and the handful of commands takes a few
-//  milliseconds.
-bool Radio::applyLora(float frequencyMhz) {
-  int16_t s = radio_.standby();
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setPacketType(RADIOLIB_LR11X0_PACKET_TYPE_LORA);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setBandwidth(kFanetBandwidth);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setSpreadingFactor(kFanetSpreading);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setCodingRate(kFanetCodingRate);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setSyncWord(kFanetSyncWord);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setPreambleLength(kFanetPreamble);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.explicitHeader();
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setCRC(1);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.invertIQ(false);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setFrequency(frequencyMhz, true);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setOutputPower(power_);
-  status_ = s;
-  return s == RADIOLIB_ERR_NONE;
-}
-
-bool Radio::applyFsk(const uint8_t* syncWord, size_t airBytes, float frequencyMhz) {
-  int16_t s = radio_.standby();
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setPacketType(RADIOLIB_LR11X0_PACKET_TYPE_GFSK);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setBitRate(kFskBitrate);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setFrequencyDeviation(kFskDeviation);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setRxBandwidth(kFskBandwidth);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setPreambleLength(kFskPreamble);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setSyncWord(const_cast<uint8_t*>(syncWord), 8);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setDataShaping(RADIOLIB_SHAPING_0_5);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setCRC(0);            // the checksum is part of the payload
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setWhitening(false);  // Manchester is applied in software
-  if (s == RADIOLIB_ERR_NONE) s = radio_.disableAddressFiltering();
-
-  // Fixed length framing is mandatory, and this is easy to get wrong: in
-  // variable length mode the radio prepends a length byte, which shifts the
-  // whole frame. The transmission is perfectly measurable on a spectrum
-  // analyser, yet no receiver will accept it. Established by comparing
-  // transmitted frames against recordings from a receiving ground station.
-  if (s == RADIOLIB_ERR_NONE) s = radio_.fixedPacketLengthMode(uint8_t(airBytes));
-
-  // Both channels lie well inside the band the image rejection was calibrated
-  // for when the chip was started, so that step is skipped here.
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setFrequency(frequencyMhz, true);
-  if (s == RADIOLIB_ERR_NONE) s = radio_.setOutputPower(power_);
-  status_ = s;
-  return s == RADIOLIB_ERR_NONE;
-}
-
+//  milliseconds. The sequences are in radio_chip.cpp.
 bool Radio::apply(Mode mode, float frequencyMhz) {
   switch (mode) {
-    case Mode::Fanet: return applyLora(frequencyMhz);
-    case Mode::Flarm: return applyFsk(kFlarmSyncWord, kFlarmAirBytes, frequencyMhz);
-    case Mode::Adsl:  return applyFsk(kAdslSyncWord, kAdslAirBytes, frequencyMhz);
-    default:          return false;
+    case Mode::Fanet: {
+      LoraSettings lora = kFanet;
+      lora.frequencyMhz = frequencyMhz;
+      status_ = chip_->applyLora(lora, power_);
+      break;
+    }
+    case Mode::Flarm:
+      status_ = chip_->applyFsk(fskFor(kFlarmSyncWord, kFlarmAirBytes, frequencyMhz), power_);
+      break;
+    case Mode::Adsl:
+      status_ = chip_->applyFsk(fskFor(kAdslSyncWord, kAdslAirBytes, frequencyMhz), power_);
+      break;
+    default:
+      return false;
   }
+  return status_ == RADIOLIB_ERR_NONE;
 }
+
 
 bool Radio::select(Mode mode, float frequencyMhz) {
   if (RADIO_REINIT_EACH_FRAME && mode != mode_) chipUp_ = false;
@@ -239,16 +183,16 @@ void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
 bool Radio::channelClear() {
   receiving_ = false;
   // A radio that cannot listen cannot say the channel is free.
-  if (radio_.startReceive() != RADIOLIB_ERR_NONE) return false;
+  if (chip_->startReceive() != RADIOLIB_ERR_NONE) return false;
 
   delayMicroseconds(kCcaSettleUs);
   float loudest = -200.0f;
   for (uint8_t i = 0; i < kCcaSamples; ++i) {
-    const float rssi = radio_.getRSSI(false, true);   // instantaneous, stay in receive
+    const float rssi = chip_->instantRssi();          // stays in receive
     if (rssi > loudest) loudest = rssi;
     delayMicroseconds(kCcaStepUs);
   }
-  radio_.standby();
+  chip_->standby();
   return loudest < kCcaThresholdDbm;
 }
 
@@ -284,7 +228,7 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
 
   receiving_ = false;
   const uint32_t startUs = micros();
-  status_ = radio_.transmit(const_cast<uint8_t*>(data), len);
+  status_ = chip_->transmit(data, len);
   const uint32_t tookUs = micros() - startUs;
 
   // Booked whether or not the radio reported success, and at the longer of
@@ -338,15 +282,12 @@ void Radio::shutdown() {
   // A chip that was never started in this session may be sitting in standby
   // from its own power-on, which draws a milliamp for as long as the battery
   // lasts. It has to be brought up once to be told to sleep.
+  if (!chip_) chip_ = makeChipDriver(board().radio, &module_);
   if (!chipUp_) {
     spi_.begin();
     initChip();
   }
-  if (chipUp_) {
-    radio_.standby();
-    radio_.setTCXO(0);
-    radio_.sleep(false, 0);
-  }
+  if (chipUp_) chip_->sleep();
   spi_.end();
 
   // A falling edge on chip select is what wakes the radio, so that line is
@@ -377,7 +318,7 @@ bool Radio::listen(Mode mode) {
   rxMode_ = mode;
   if (!ready_ || mode == Mode::None) {
     receiving_ = false;
-    if (ready_) radio_.standby();
+    if (ready_) chip_->standby();
     return true;
   }
   return resumeReceive();
@@ -387,7 +328,7 @@ bool Radio::resumeReceive() {
   if (!ready_ || rxMode_ == Mode::None) return false;
   if (!select(rxMode_, kLowerChannel)) return false;
 
-  status_ = radio_.startReceive();
+  status_ = chip_->startReceive();
   receiving_ = (status_ == RADIOLIB_ERR_NONE);
   return receiving_;
 }
@@ -404,23 +345,22 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   // busy for nothing.
   if (digitalRead(PIN_LR_IRQ) == LOW) return 0;
 
-  const uint32_t flags = radio_.getIrqFlags();
-  if (!(flags & RADIOLIB_LR11X0_IRQ_RX_DONE)) {
-    radio_.clearIrqFlags(RADIOLIB_LR11X0_IRQ_ALL);
+  if (!chip_->frameReceived()) {
+    chip_->clearIrq();
     resumeReceive();
     return 0;
   }
 
-  size_t len = radio_.getPacketLength();
+  size_t len = chip_->frameLength();
   if (len == 0 || len > cap) {
-    radio_.clearIrqFlags(RADIOLIB_LR11X0_IRQ_ALL);
+    chip_->clearIrq();
     resumeReceive();
     return 0;
   }
 
-  const int16_t state = radio_.readData(buf, len);
-  rssi_ = int16_t(radio_.getRSSI());
-  radio_.clearIrqFlags(RADIOLIB_LR11X0_IRQ_ALL);
+  const int16_t state = chip_->readFrame(buf, len);
+  rssi_ = int16_t(chip_->frameRssi());
+  chip_->clearIrq();
 
   // readData leaves the chip in standby, so listening has to be restarted for
   // the next frame.

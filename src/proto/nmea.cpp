@@ -2,6 +2,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <cstdlib>
 
 namespace proto::nmea {
 namespace {
@@ -17,6 +19,36 @@ char aircraftDigit(AircraftType type) {
 
 }  // namespace
 
+bool geoidSeparation(const char* line, std::size_t len, float& metres) {
+  if (len < 12 || line[0] != '$' || std::strncmp(line + 3, "GGA,", 4) != 0) return false;
+
+  uint8_t     sum  = 0;
+  std::size_t star = 1;
+  while (star < len && line[star] != '*') sum = uint8_t(sum ^ uint8_t(line[star++]));
+  if (star + 2 >= len) return false;
+  const char digits[3] = {line[star + 1], line[star + 2], '\0'};
+  char* end = nullptr;
+  if (std::strtoul(digits, &end, 16) != sum || end != digits + 2) return false;
+
+  // The eleventh field after the sentence name, followed by its unit.
+  std::size_t pos = 0;
+  for (int commas = 0; pos < star && commas < 11; ++pos) {
+    if (line[pos] == ',') ++commas;
+  }
+  if (pos >= star || line[pos] == ',') return false;
+
+  char value[12] = {};
+  for (std::size_t i = 0; i + 1 < sizeof(value) && pos < star && line[pos] != ','; ++i, ++pos) {
+    value[i] = line[pos];
+  }
+  const double v = std::strtod(value, &end);
+  // The geoid stays between -107 and +86 m everywhere on Earth.
+  if (end == value || *end != '\0' || v < -120.0 || v > 100.0) return false;
+  metres = float(v);
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 std::size_t finish(char* out, std::size_t cap, std::size_t len) {
   if (len == 0 || len + 5 >= cap) return 0;
 

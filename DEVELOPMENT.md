@@ -18,13 +18,20 @@ day to day use see [README.md](README.md).
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
 | Listen before talk, airtime account | host tested; **not yet run on a device** |
 | Current while switched off | reasoned from the circuit, not measured |
+| MeshTracker X1 (LR2021, barometer) | written from Seeed's block diagram and the Meshtastic board definition; **not yet run on a device** |
+| Board detection | the T1000-E side confirmed by its radio reply; the LR2021 reply is from the data sheet |
+| Vario: fusion and baro-only filter | ported from UltraBeep with its host tests; flown there, not here |
+| Vario tones on the buzzer | **not yet heard on a device**; the pitches are a first guess for this piezo |
+| `$LK8EX1` to XCTrack | format as UltraBeep sends it; needs the X1 |
+| `$PCPROBE` attitude | experimental, needs the IMU of a later X1; how XCTrack uses it is unknown |
+| LSM6DSO, BMM350 drivers | written to the data sheets, no board to run them on yet |
 
 The FLARM check was made on the frame format alone. The frames have not changed
 since, but they are now sent in their time slots, and reception by a station
 that hops with those slots is still to be confirmed. Until it is, treat FLARM
 and ADS-L as experimental.
 
-All three protocols share the single LR1110 transceiver, so the modem is
+All three protocols share the single transceiver, so the modem is
 switched between LoRa and 2-FSK several times a second. The same constraint
 applies to reception: only one protocol can be listened for at a time, and
 listening keeps the receiver powered continuously, so it is off unless asked
@@ -69,7 +76,10 @@ src/
     flarm.*         FLARM legacy V6 and V7 frames
     ads_l.*         ADS-L (ED 2022/024/R) frames
     nmea.*          $PFLAU, $PFLAA and the weather sentence
-  radio.*           LR1110 driver, modem switching, transmission
+  board.*           which board this is, its pins, external flash size
+  board_ids.cpp     radio and flash replies decoded, host tested
+  radio_chip.*      LR1110 and LR2021 behind one interface
+  radio.*           modem switching, transmission, reception
   slot_clock.*      UTC second estimate and transmit slot timing
   airtime.*         time on air, the airtime account, the pause per frequency
   gnss_filter.*     plausibility check and smoothing of the own position
@@ -81,8 +91,19 @@ src/
   ble_link.*        BLE services, configuration protocol, who may configure
   byte_ring.h       queue behind the BLE link
   sha256.*          SHA-256 and HMAC for the client key check
-  accel.*           QMA6100P, motion detection
-  pins_t1000e.h     pin assignments
+  accel.*           QMA6100P, motion detection (T1000-E)
+  i2c_bus.*         register access on the sensor bus
+  baro_spa06.*      SPA06-003 barometer (X1)
+  imu_lsm6dso.*     LSM6DSO accelerometer and gyroscope (later X1)
+  mag_bmm350.*      BMM350 magnetometer (later X1), through lib/bmm350
+  sensor_math.*     barometer calibration, pressure altitude, heading
+  vario_fusion.*    climb and attitude from the sensors, from UltraBeep (MPL-2.0)
+  vario_tones.*     climb rate to tone, from UltraBeep (MPL-2.0)
+  vario_sensors.*   finds the sensors, runs the fusion, falls back
+  vario_sound.*     plays the tones without holding up the loop
+  buzzer.*          PWM tone and blocking beeps
+  proto/sensor_nmea.*  $LK8EX1 and $PCPROBE
+lib/bmm350/         Bosch BMM350 SensorAPI (BSD-3-Clause)
 boards/t1000e.json  board definition: SoftDevice version, linker script, variant
 linker/             memory layout under SoftDevice 7.3.0
 variants/T1000-E/   board variant with an identity pin map
@@ -116,8 +137,9 @@ The Adafruit nRF52 core translates every Arduino pin number through
 `g_ADigitalPinMap[]` and silently discards anything at or above `PINS_COUNT` in
 `digitalWrite()` and `analogRead()`. With a stock variant the raw port numbers
 used here land on the wrong pins or nowhere at all, with no diagnostic. The
-variant in `variants/T1000-E/` uses an identity map, which makes
-`pins_t1000e.h` correct by construction.
+variant in `variants/T1000-E/` uses an identity map, which makes the numbers
+in `board.h` correct by construction. The variant serves both boards: the
+map is the identity either way, and nothing else in it is board specific.
 
 ---
 
@@ -148,6 +170,45 @@ No schematic is published. The Arduino pin number is `32 × port + bit`.
 
 Identified parts: LR1110 `HW 0x22, dev 0x01, fw 0x0307`, QMA6100P
 `WHO_AM_I 0x90`. A further I²C device answers at `0x7E` and is not identified.
+
+### Telling the boards apart
+
+The MeshTracker X1 is the same nRF52840 with the same SoftDevice, the same
+button, buzzer, battery divider and GNSS serial port, and the radio on the same
+SPI pins. Most other lines differ, and some swap meaning: the T1000-E's GNSS
+backup supply (P0.08) is the X1's GNSS reset, its GNSS reset lines (P1.15,
+P1.14) are the X1's I²C bus, and its buzzer enable (P1.05) drives the X1's
+haptic driver. Nothing may touch those pins before the board is known.
+
+The radio answers first. `boardDetect()` pulses its reset, waits for BUSY and
+sends GetVersion (`01 01`) on the shared SPI pins, before `boardInit()`
+configures anything else. The LR1110 replies `stat 22 01 03 07` (hardware,
+use case, firmware), the LR2021 `stat 01 18`. Anything that is not an LR2021
+is taken for a T1000-E, the board that existed first. The external flash is
+asked for its JEDEC id in the same pass, which gives its size; the result is
+in the serial log and in `hello`.
+
+Sources for the X1: Seeed's block diagram on the product wiki and the board
+definition in Meshtastic (`variants/nrf52840/seeed_mesh_tracker_X1`), which is
+the only published pin list. Its pins as used here:
+
+| Function | X1 | T1000-E, same pin |
+|---|---|---|
+| LR2021 | same SPI pins; IRQ on DIO8, no antenna switch, LDO, TCXO 1.6 V | |
+| GNSS EN / RESET / VRTC | P1.11 / P0.08 / P1.13 | P1.11 is EN too; P0.08 is VRTC, P1.13 the flash supply |
+| GNSS SINT / RINT / PPS | P0.30 / P0.29 / P0.04 | |
+| I²C SDA / SCL | P1.15 / P1.14 | GNSS RST / RESETB |
+| Sensor supply | P1.07 | same |
+| Haptic driver enable (DRV2605) | P1.05 | buzzer enable |
+| LEDs red / green / blue | P0.03 / P0.24 / P0.28 | red and green the same; blue held off |
+| Flash supply | P0.15 | GNSS RINT |
+| RTC supply | P0.09 | |
+| SPA06-003 barometer | I²C `0x77` | |
+| LSM6DSO, BMM350 (planned) | I²C `0x6A`, `0x14` | |
+| External flash | GD25Q64, 8 MB | also 8 MB, read from the device |
+
+The battery curve is the X1's own, for its higher-voltage cell. The haptic
+driver and the RTC are held off; the buzzer has no enable line on the X1.
 
 ### Traps worth knowing about
 
@@ -252,6 +313,7 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 {"cmd":"set","cfg":{"pilot":"Flo"}}    partial update
 {"cmd":"status"}                       live status, once
 {"cmd":"beep","vol":60}                preview tone, changes nothing
+{"cmd":"air","on":true}                transmit as if flying, not stored
 {"cmd":"reboot"}
 {"cmd":"bootloader"}                   enter the UF2 bootloader
 ```
@@ -259,7 +321,7 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 Replies:
 
 ```json
-{"r":"hello","v":1,"fw":"0.3.0","mtu":244,"mot":true,"radio":true,"caps":["fanet","flarm","adsl","rx"]}
+{"r":"hello","v":1,"fw":"0.4.0","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","rx","vario"]}
 {"r":"cfg","cfg":{...}}
 {"r":"ok","cmd":"set"}
 {"r":"err","cmd":"set","msg":"missing cfg"}
@@ -274,6 +336,7 @@ Events, sent without being asked for:
 {"r":"status",...}                     once a second
 {"r":"traffic"|"weather"|"name",...}   see Receiving
 {"r":"saved","ok":true}                outcome of a deferred configuration write
+{"r":"cfg","cfg":{...}}                the configuration changed on the device (double tap)
 ```
 
 `hello` carries what does not change during a session, so the status message
@@ -284,9 +347,11 @@ does not repeat it every second:
 | `v` | protocol version of the firmware |
 | `fw` | firmware version string |
 | `mtu` | largest write the client may send in one piece, in bytes |
-| `mot` | accelerometer present |
+| `mot` | something can sense movement: accelerometer, IMU or barometer |
 | `radio` | radio initialised |
-| `caps` | what this build can do, for clients that want to hide the rest |
+| `board` | `T1000-E` or `X1` |
+| `flash` | external flash in bytes, `0` if it did not answer |
+| `caps` | what this build can do, for clients that want to hide the rest; `baro`, `imu` and `mag` when those sensors were found |
 
 The rules that let either side grow without breaking the other: unknown
 commands get an error, unknown fields are ignored, absent fields keep their
@@ -316,6 +381,7 @@ refuse a second one while the first is in the air.
 | `trackMs`, `nameMs` | transmission intervals |
 | `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band) |
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
+| `vario` | vario tones on the buzzer, see [Vario](#vario) |
 | `buzzer` | 0–100 % |
 | `lowVoltMv` | cutoff voltage, `0` disables |
 | `autoOffMin` | motion timeout in minutes, `0` disables |
@@ -347,7 +413,7 @@ re-derives the identity when the file is older, keeping every other setting.
 |---|---|
 | `fix`, `sat` | fix state and satellites in view (GSV, all constellations) |
 | `lat`, `lon`, `alt` | position, only present with a fix |
-| `spd`, `clb`, `hdg` | speed in km/h, climb in m/s, track in degrees |
+| `spd`, `clb`, `hdg` | speed in km/h, climb in m/s (from the barometer where there is one), track in degrees |
 | `bat`, `batP` | battery volts and percent |
 | `chg` | USB VBUS present, i.e. charging |
 | `tx`, `txF`, `txA` | FANET, FLARM and ADS-L frame counts |
@@ -356,6 +422,9 @@ re-derives the identity when the file is older, keeping every other setting.
 | `fV7` | whether the last FLARM frame used the newer format |
 | `fSt` | last radio status code, `0` is success |
 | `noMot` | seconds since movement |
+| `air` | transmitting as if flying, see the `air` command |
+| `utc` | GNSS clock as unix seconds, `0` while unknown; the debug console shows how far it is from the computer's |
+| `geo` | sea level above the WGS84 ellipsoid in metres, from the receiver |
 
 ### Who may configure
 
@@ -475,7 +544,8 @@ rather than at the next start.
 
 Limited to `GGA` and `RMC`. The full GNSS stream is more than a client limited
 to twenty byte packets can take. `GSV` is consumed on the device to count
-satellites in view, but not forwarded.
+satellites in view, but not forwarded. With a barometer `$LK8EX1` follows ten
+times a second, with an IMU `$PCPROBE` five times, see [Vario](#vario).
 
 ---
 
@@ -595,6 +665,10 @@ allowed with the notice attached, for use on Nordic chips only, unmodified.
 That is why `firmware-full.uf2` can be published, and why the licence text is
 in this repository. The SoftDevice itself is not: the build takes it from the
 Arduino core. The bootloader is MIT licensed and is not redistributed here.
+
+Two parts of the source carry their own licence: the vario fusion and tone map
+(`src/vario_fusion.*`, `src/vario_tones.*`) are under the MPL 2.0, file by
+file, and Bosch's BMM350 driver in `lib/bmm350/` under BSD-3-Clause.
 
 The Arduino core and TinyGPSPlus are under the LGPL 2.1, which asks that
 whoever receives the firmware can rebuild it with a changed library. With the
@@ -882,6 +956,89 @@ restarts into the charging state instead.
 
 ---
 
+## Vario
+
+### Sensors and fusion
+
+`VarioSensors` probes the bus at start and uses what answers:
+
+| Found | Climb rate | Lag |
+|---|---|---|
+| barometer and IMU | UltraBeep's fusion: attitude (Mahony), then a Kalman filter over altitude, climb and accelerometer bias | about 0.2 s |
+| barometer | the two-state filter from the same source | about 0.4 s |
+| neither (T1000-E) | the GNSS filter's climb, from the altitude | several seconds |
+
+`vario_fusion.*` and `vario_tones.*` are ported from UltraBeep, by the same
+author, and stay under the Mozilla Public License 2.0 as the originals are;
+their headers name the revision. They carry what was learned flying with it:
+adaptive barometer weight against airflow, holding the barometer off after a
+button press, a spiral mode against the pressure modulation at 2 to 4 g. Keep
+them in step with UltraBeep; `test/test_fusion` is its test suite.
+
+A button press squeezes the case and moves the pressure; the press handler
+tells the fusion to discount the barometer for 1.5 s. The SPA06-003 runs at
+32 Hz with eight-fold oversampling, the rate the fusion's weights are given
+for. Pressure altitude uses the standard atmosphere (QNH 1013.25 hPa), as
+flight software expects when it is given a pressure.
+
+With a magnetometer the attitude is turned about the vertical so that the
+world's y axis is magnetic north (`alignToNorth()`); without one its heading is
+arbitrary, which the climb does not care about. The magnetometer is not
+calibrated for hard or soft iron: on a board with a battery a few centimetres
+away that will need doing before the heading is worth showing.
+
+The climb rate that goes into FANET, FLARM and ADS-L frames and into the status
+message is the barometer's once it has settled (two seconds), the GNSS one
+otherwise. The flight state keeps deciding from GNSS, as before.
+
+### Movement without an accelerometer
+
+The X1 has no accelerometer until the IMU arrives. For the idle cadence and
+the auto-off, movement is then a fused climb or sink above 0.3 m/s, or a GNSS
+ground speed above 1 m/s. That notices being carried uphill or walked, but not
+slow level movement, and nothing at all while there is no fix. With the IMU,
+rotation above 6 deg/s or a change of the acceleration above 0.5 m/s² counts,
+as the T1000-E's accelerometer does.
+
+### Tones
+
+`VarioSound` plays UltraBeep's tone map without blocking: it is called on every
+loop pass and switches the PWM on and off itself. The rules are UltraBeep's:
+integration time 25 % (0.7 s), lift from 0.1 m/s, sink alarm below -2.5 m/s, a
+weak-lift tick just below the lift threshold, a running beep cut short when
+lift arrives, hysteresis at both thresholds. The pitches are moved up, since
+UltraBeep's sink tones start at 62 Hz, which this piezo does not reproduce; the
+climb rates, periods and duty cycles are unchanged.
+
+They sound only while the flight state says airborne. Switching the mode on,
+by double tap or from the page, and starting with it on gives a minute of lift
+tones on the ground, so the pilot can hear it work by raising the device; the
+sink alarm and the weak-lift tick stay off on the ground, where every time the
+device is put down would set them off.
+
+### Double tap
+
+A short press is answered only once no second one has followed within 350 ms,
+so the status beep comes that much later than before. Two short presses toggle
+`vario`, store it like any setting and send the new configuration to every
+connected configuration client, so the page does not show a stale switch.
+
+### Sentences for flight software
+
+| Sentence | When | Content |
+|---|---|---|
+| `$LK8EX1` | barometer, 10 Hz | pressure in Pa, pressure altitude, climb in cm/s, temperature, 1000 + battery % |
+| `$PCPROBE` | IMU, 5 Hz | `T`, quaternion × 1000, acceleration in mg, temperature in 0.1 °C, battery %, as 16 bit hexadecimal |
+
+`$LK8EX1` is what external varios send and what XCTrack, XCSoar and LK8000
+read; the format matches UltraBeep's. `$PCPROBE` is LK8000's C-Probe sentence.
+XCTrack lists it among those it accepts, but not what it does with it, and
+the quaternion convention it expects is not documented. It is sent as body to
+world, w first, north along y when a magnetometer is present, and should be
+treated as experimental until checked against the app.
+
+---
+
 ## Receiving
 
 Reception decodes into one common shape (`proto/report.h`) so that everything
@@ -1019,6 +1176,14 @@ navigation app does, so what the console then shows is what such an app
 receives. Nothing changes on the device, and the subscription ends with the
 connection.
 
+**Force air** makes the beacon transmit as flying and at the full rate whatever
+the flight detector says: FANET as tracking rather than ground tracking, FLARM
+and ADS-L with their airborne state. It is for testing on the ground, where
+receivers may hide aircraft that are parked; the speed sent is still the real
+one, and a receiver may look at that as well. The switch lives in RAM only, so
+it ends when the beacon restarts or is switched off, and stays on when the page
+disconnects. It does not affect the vario tones or the auto-off.
+
 A failed connection names the step it stopped at, in brackets after the
 message: `gatt`, `service`, `characteristic`, `notify` or `hello`, and the
 error's name.
@@ -1049,6 +1214,11 @@ change of modem is the packet type command followed by every setting of the
 new modem, a few milliseconds in all. The library keeps the packet type command
 to itself, because its own way of changing modem is `begin()`; `Lr1110Modem`
 makes it reachable.
+
+Both chips sit behind `ChipDriver` in `radio_chip.h`; `Radio` only sees that.
+The LR2021 is reached the same way as the LR1110, except that RadioLib keeps
+its packet type command private rather than protected, so the subclass sends
+the raw command. Its receiver has no 234 kHz setting and uses 238 kHz.
 
 FSK settings are sent afresh before every FLARM and ADS-L frame rather than
 only when the mode changes. A run of frames on one configuration was once seen
@@ -1253,6 +1423,8 @@ in the code where it matters and covered by a host test:
 | Manchester | 1 → 01, 0 → 10. The other way round, the receiver synchronises and decodes the exact bitwise complement of every byte | `proto/bits.h` |
 | Payload | Not inverted. Inverting it and using the wrong Manchester polarity cancel out, which is how both mistakes survive together | `proto/flarm.cpp` |
 | Checksum | CRC-16 with seed `0x051E`, not `0xFFFF`. Found by trying all 65536 seeds against three frames a receiver had accepted | `proto/flarm.cpp` |
+| Altitude | Above the WGS84 ellipsoid, not above sea level; the difference (45 to 50 m around the Alps) comes from the receiver's GGA sentence. The same holds for ADS-L. FANET and everything shown to the pilot are above sea level | `main.cpp` |
+| Flight state | Taken from the flight detector, as for the other protocols. From the ground speed alone, a glider soaring into wind counts as parked, and receivers may hide parked aircraft | `main.cpp` |
 | Time | The timestamp keys the cipher and has to be exact UTC. `mktime()` reads its input as local time and is wrong everywhere outside UTC | `main.cpp` |
 
 The two frame formats differ substantially:
@@ -1264,6 +1436,18 @@ The two frame formats differ substantially:
 | Altitude, speed, climb | linear with scale bits | pseudo floating point |
 | Encryption | XXTEA over words 1–5 | XOR with a derived key, then XXTEA over words 2–5 |
 | Parity | dedicated bit | none |
+
+The checksum covers the encrypted frame, so it says nothing about whether the
+key was right, and the constant fields of V7 are not encrypted. The V7 key also
+changes little from one 16 second block to the next: decrypted with the
+neighbouring one, about one frame in five lands within 100 km, often with the
+right latitude and altitude. A decoded frame therefore has to pass checks on
+its encrypted fields: parity and ten zero bits for V6, the time bits and the
+last byte for V7. That the last byte is always zero is an observation (other
+receivers rely on it too), not a documented fact. The receiver tries two seconds either
+side of its own clock. The decoder is tested against recorded frames of another
+sender, because a round trip through one's own encoder cannot find a cipher
+that is wrong on both sides.
 
 Key mixing uses XXTEA by Needham and Wheeler, whose reference implementation is
 in the public domain.
@@ -1324,6 +1508,20 @@ climb in 0.125 m/s (signVR6), track as 360/512 degrees
 - Turn rate is not derived and is transmitted as zero in FLARM V7.
 - Reception handles one protocol at a time, which is a property of having one
   radio rather than a software limitation.
+  Planned: FLARM and ADS-L at the same time. Their sync words share the 16
+  bits that start two bits into `55 99`, so the radio can synchronise on those
+  alone and the next 32 bits tell the two apart; the receiver then shifts the
+  bits into place and checks the CRC of whichever it is.
+- The MeshTracker X1 support has not run on a device. The pins come from a
+  third-party board definition; the LR2021 reply that selects the board is
+  taken from its data sheet.
+- On the T1000-E the vario follows the GNSS climb, several seconds late.
+- The vario pitches have not been tuned on the piezo, and the sink alarm has
+  not been heard in flight.
+- The magnetometer is not calibrated; the heading in `$PCPROBE` is only as good
+  as the board's magnetic environment allows.
+- Planned: recording the flight into the external flash (8 MB on both
+  boards), for download over Bluetooth as IGC.
 - FANET weather wind and gust scaling follows the published convention of a
   seven bit value in 0.2 km/h with a five times scale bit; it has not been
   checked against a station of every make.

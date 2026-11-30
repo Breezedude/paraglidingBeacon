@@ -27,11 +27,14 @@
 //    {"cmd":"set","cfg":{...}}        partial update
 //    {"cmd":"status"}                 live status, once
 //    {"cmd":"beep","vol":0..100}      preview tone, changes nothing
+//    {"cmd":"air","on":true|false}    transmit as if flying, until switched off
 //    {"cmd":"reboot"}
 //    {"cmd":"bootloader"}             enter the UF2 bootloader for updates
 //
 //  Replies:
-//    {"r":"hello","v":1,"fw":"...","mtu":244,"mot":true,"radio":true,"caps":[...]}
+//    {"r":"hello","v":1,"fw":"...","mtu":244,"mot":true,"radio":true,
+//     "board":"T1000-E","flash":8388608,"caps":[...]}
+//      caps: fanet flarm adsl rx vario, and baro imu mag when found
 //    {"r":"cfg","cfg":{...}}
 //    {"r":"ok","cmd":"<cmd>"}
 //    {"r":"err","cmd":"<cmd>","msg":"..."}
@@ -72,6 +75,13 @@ struct LiveStatus {
   bool     motionOk;        // accelerometer answers
   uint32_t noMotionS;       // seconds since movement was last detected
   bool     radioOk;
+  bool     forceAir;        // transmitting as if flying, see {"cmd":"air"}
+  uint32_t utc;             // the GNSS clock as unix seconds, 0 while unknown
+  float    geoidM;          // sea level above the ellipsoid
+  // What does not change while running, reported in the hello.
+  const char *board;        // "T1000-E" or "X1"
+  bool     baro, imu, mag;  // sensors found
+  uint32_t flashBytes;      // external flash, 0 if it did not answer
 };
 
 void bleBegin(const char *devName);
@@ -90,6 +100,9 @@ void bleSetBattery(uint8_t percent);
 // All of these go to confirmed clients only.
 
 void bleSendStatus();
+
+// The whole configuration to every client, after it changed on the device.
+void bleSendConfig();
 
 // Tells the client whether a deferred configuration write succeeded.
 void bleSendSaved(bool ok);
@@ -136,3 +149,7 @@ void bleSetConfigChangedCb(ConfigChangedCb fn);
 // Preview tone for the volume slider; does not touch the configuration.
 using BeepCb = void (*)(uint8_t volume);
 void bleSetBeepCb(BeepCb fn);
+
+// Transmit as if flying, for testing on the ground.
+using ForceAirCb = void (*)(bool on);
+void bleSetForceAirCb(ForceAirCb fn);

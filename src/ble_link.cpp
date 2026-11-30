@@ -71,6 +71,7 @@ BLECharacteristic configTx(kConfigTxUuid);
 StatusProvider  s_status     = nullptr;
 ConfigChangedCb s_cfgCb      = nullptr;
 BeepCb          s_beep       = nullptr;
+ForceAirCb      s_forceAir   = nullptr;
 ReplayCb        s_replay     = nullptr;
 AuthPromptCb    s_authPrompt = nullptr;
 
@@ -408,6 +409,9 @@ void fillStatus(JsonDocument &doc) {
   doc["fSt"]   = st.flarmState;   // last radio status code
   doc["fV7"]   = st.flarmV7;      // last frame used the newer format
   doc["noMot"] = st.noMotionS;    // seconds since movement
+  doc["air"]   = st.forceAir;     // transmitting as if flying
+  doc["utc"]   = st.utc;          // GNSS clock, which keys the FLARM cipher
+  doc["geo"]   = serialized(String(st.geoidM, 1));
 }
 
 void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
@@ -428,12 +432,22 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
       s_status(st);
       out["mot"]   = st.motionOk;
       out["radio"] = st.radioOk;
+      if (st.board) out["board"] = st.board;
+      out["flash"] = st.flashBytes;
     }
     JsonArray caps = out["caps"].to<JsonArray>();
     caps.add("fanet");
     caps.add("flarm");
     caps.add("adsl");
     caps.add("rx");
+    caps.add("vario");
+    if (s_status) {
+      LiveStatus st{};
+      s_status(st);
+      if (st.baro) caps.add("baro");
+      if (st.imu)  caps.add("imu");
+      if (st.mag)  caps.add("mag");
+    }
     sendTo(handle, link, out);
     if (s_replay) s_replay();
 
@@ -469,6 +483,17 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     out["cmd"] = cmd;
     sendTo(handle, link, out);
     if (s_beep) s_beep(volume);
+
+  } else if (!strcmp(cmd, "air")) {
+    if (in["on"].is<bool>()) {
+      if (s_forceAir) s_forceAir(in["on"].as<bool>());
+      out["r"]   = "ok";
+    } else {
+      out["r"]   = "err";
+      out["msg"] = "missing on";
+    }
+    out["cmd"] = cmd;
+    sendTo(handle, link, out);
 
   } else if (!strcmp(cmd, "reboot") || !strcmp(cmd, "bootloader")) {
     cfgSaveIfDirty();                 // do not lose the session changes
@@ -583,6 +608,7 @@ void bleSetAuthPromptCb(AuthPromptCb fn)       { s_authPrompt = fn; }
 void bleSetStatusProvider(StatusProvider fn)   { s_status = fn; }
 void bleSetConfigChangedCb(ConfigChangedCb fn) { s_cfgCb = fn; }
 void bleSetBeepCb(BeepCb fn)                   { s_beep = fn; }
+void bleSetForceAirCb(ForceAirCb fn)           { s_forceAir = fn; }
 void bleSetReplayCb(ReplayCb fn)               { s_replay = fn; }
 void bleSetBattery(uint8_t percent)            { batteryService.write(percent); }
 
@@ -706,6 +732,14 @@ void bleSendStatus() {
   if (!s_status || !anyListening()) return;
   JsonDocument doc;
   fillStatus(doc);
+  broadcast(doc);
+}
+
+void bleSendConfig() {
+  if (!anyListening()) return;
+  JsonDocument doc;
+  doc["r"] = "cfg";
+  cfgToJson(doc["cfg"].to<JsonObject>());
   broadcast(doc);
 }
 

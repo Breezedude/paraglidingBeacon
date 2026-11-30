@@ -47,6 +47,12 @@ std::size_t buildTraffic(char* out, std::size_t cap, const Traffic& t,
 // FANET weather station, proprietary sentence.
 std::size_t buildWeather(char* out, std::size_t cap, const Weather& w);
 
+// The geoid separation from a GGA sentence: how far sea level lies above the
+// WGS84 ellipsoid here, in metres. FLARM and ADS-L count altitude from the
+// ellipsoid, GGA and everything a pilot sees from sea level. False if the
+// sentence is not a GGA, is damaged, or carries no value.
+bool geoidSeparation(const char* line, std::size_t len, float& metres);
+
 // Appends "*hh\r\n" to a sentence that already starts with '$'.
 std::size_t finish(char* out, std::size_t cap, std::size_t len);
 
