@@ -226,6 +226,10 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(kAdslLowerWindow.begin + early >= 800);
   TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + late + air <= 1200);
 
+  // ADS-L frames also have to lie inside its Direct slot, 450 to 1000 ms.
+  TEST_ASSERT_TRUE(kAdslUpperWindow.begin + early >= 450);
+  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + late + air <= 1000);
+
   // The two frames that share slot 0 must not be due at the same moment.
   TEST_ASSERT_TRUE(kFlarmWindow.end <= kAdslUpperWindow.begin);
   // And LoRa stays clear of all of them.

@@ -76,6 +76,7 @@ struct LiveStatus {
   uint32_t noMotionS;       // seconds since movement was last detected
   bool     radioOk;
   bool     forceAir;        // transmitting as if flying, see {"cmd":"air"}
+  uint8_t  gnssHz;          // positions per second the receiver delivers
   uint32_t utc;             // the GNSS clock as unix seconds, 0 while unknown
   float    geoidM;          // sea level above the ellipsoid
   // What does not change while running, reported in the hello.

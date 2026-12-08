@@ -53,6 +53,11 @@ std::size_t buildWeather(char* out, std::size_t cap, const Weather& w);
 // sentence is not a GGA, is damaged, or carries no value.
 bool geoidSeparation(const char* line, std::size_t len, float& metres);
 
+// Hundredths of a second of the time field of a GGA or RMC sentence, 0..99,
+// or -1 if the sentence has none. With the receiver reporting four times a
+// second, this tells the report on the full second from the others.
+int fixCentiseconds(const char* line, std::size_t len);
+
 // Appends "*hh\r\n" to a sentence that already starts with '$'.
 std::size_t finish(char* out, std::size_t cap, std::size_t len);
 

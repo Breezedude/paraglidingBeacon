@@ -410,6 +410,7 @@ void fillStatus(JsonDocument &doc) {
   doc["fV7"]   = st.flarmV7;      // last frame used the newer format
   doc["noMot"] = st.noMotionS;    // seconds since movement
   doc["air"]   = st.forceAir;     // transmitting as if flying
+  doc["gHz"]   = st.gnssHz;       // GNSS positions per second
   doc["utc"]   = st.utc;          // GNSS clock, which keys the FLARM cipher
   doc["geo"]   = serialized(String(st.geoidM, 1));
 }

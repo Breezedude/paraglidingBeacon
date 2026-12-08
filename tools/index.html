@@ -1086,7 +1086,8 @@ function showClock(m){
   clockShown = Date.now();
   const off = m.utc - Date.now() / 1000;
   dbg('·', 'UTC ' + new Date(m.utc * 1000).toISOString().slice(0, 19).replace('T', ' ') +
-           ' (' + (off >= 0 ? '+' : '') + off.toFixed(1) + ' s), geoid ' + m.geo + ' m');
+           ' (' + (off >= 0 ? '+' : '') + off.toFixed(1) + ' s), geoid ' + m.geo + ' m' +
+           (m.gHz ? ', GNSS ' + m.gHz + ' Hz' : ''));
 }
 
 function showStatus(m){

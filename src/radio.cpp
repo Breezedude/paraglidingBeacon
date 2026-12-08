@@ -80,9 +80,13 @@ constexpr uint32_t kCcaSettleUs     = 300;    // receiver up and RSSI valid
 constexpr uint8_t  kCcaSamples      = 8;      // 2 ms in all; the minimum is 0.16 ms
 constexpr uint32_t kCcaStepUs       = 250;
 
-// Random pause after a busy channel, before listening again.
+// Random pause after a busy channel, before listening again. ADS-L asks for
+// 15 to 250 ms (spec C.2); the others keep short pauses, because their slot
+// would be over before a long one ended.
 constexpr uint32_t kBackoffMinMs  = 5;
 constexpr uint32_t kBackoffSpanMs = 20;
+constexpr uint32_t kAdslBackoffMinMs  = 15;
+constexpr uint32_t kAdslBackoffSpanMs = 236;
 
 unsigned channelOf(float frequencyMhz) { return frequencyMhz > 868.3f ? 1U : 0U; }
 
@@ -221,7 +225,9 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
 
   if (lbt_ && !channelClear()) {
     ++busy_;
-    retryMs_ = kBackoffMinMs + uint32_t(random(kBackoffSpanMs));
+    retryMs_ = (mode == Mode::Adsl)
+                   ? kAdslBackoffMinMs + uint32_t(random(kAdslBackoffSpanMs))
+                   : kBackoffMinMs + uint32_t(random(kBackoffSpanMs));
     resumeReceive();
     return Result::Busy;
   }

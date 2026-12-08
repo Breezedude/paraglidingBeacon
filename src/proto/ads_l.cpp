@@ -12,8 +12,10 @@ namespace {
 //  the base scale; every step halves the resolution and covers the previous.
 //  Verified against the spec examples G.1.7..G.1.9 in the host tests.
 // ---------------------------------------------------------------------------
+// The all-ones code of each field means "not available", so the largest
+// value a field can carry is one below it (spec G.1.7, G.1.8).
 template <typename T, unsigned Bits>
-constexpr T encodeUnsVR(T value) noexcept {
+constexpr T encodeUnsVRRaw(T value) noexcept {
   if (value < (T(1) << Bits)) {
   } else if (value < (T(3) << Bits)) {
     value = (T(1) << Bits) | ((value - (T(1) << Bits)) >> 1);
@@ -28,6 +30,13 @@ constexpr T encodeUnsVR(T value) noexcept {
 }
 
 template <typename T, unsigned Bits>
+constexpr T encodeUnsVR(T value) noexcept {
+  const T code = encodeUnsVRRaw<T, Bits>(value);
+  const T top  = (T(4) << Bits) - 2;
+  return code > top ? top : code;
+}
+
+template <typename T, unsigned Bits>
 constexpr T decodeUnsVR(T value) noexcept {
   const T range = T(value >> Bits);
   value &= (T(1) << Bits) - 1;
@@ -38,11 +47,12 @@ constexpr T decodeUnsVR(T value) noexcept {
 }
 
 // Signed view of the same scheme: magnitude in the VR field, sign bit above.
+// Only the negative all-ones code means "not available", so upwards the full
+// magnitude is usable and downwards one step less (spec G.1.9: +119, -118).
 template <typename T, unsigned Bits>
 constexpr T encodeSignVR(T value) noexcept {
-  T sign = 0;
-  if (value < 0) { value = T(-value); sign = T(1) << (Bits + 2); }
-  return T(encodeUnsVR<T, Bits>(value)) | sign;
+  if (value < 0) return T(encodeUnsVR<T, Bits>(T(-value)) | (T(1) << (Bits + 2)));
+  return T(encodeUnsVRRaw<T, Bits>(value));
 }
 
 template <typename T, unsigned Bits>
@@ -164,11 +174,25 @@ void buildBody(const State& s, uint8_t out[kPayloadBytes]) {
   b[16] = uint8_t(b[16] | ((track & 0x01) << 7));
   b[17] = uint8_t(track >> 1);
 
-  // Integrity word: all zeros, matching the reference transmitter.
+  // Quality indicators (spec G.1.11 to G.1.17). Source integrity, design
+  // assurance and navigation integrity stay 0: this device is not certified
+  // and its receiver gives no protection level. The horizontal accuracy is
+  // reported; vertical and velocity accuracy are unknown, 0.
   b[18] = 0;
-  b[19] = 0;
+  b[19] = uint8_t(s.horizontalAccuracy & 0x07);
 
   for (std::size_t i = 0; i < kPayloadBytes; ++i) out[i] = b[i];
+}
+
+// ---------------------------------------------------------------------------
+uint8_t horizontalAccuracyCode(float hfomM) {
+  // Lower bounds of the categories 7 down to 1, in metres.
+  static const float kBound[7] = {3.0f, 10.0f, 30.0f, 92.6f, 185.2f, 555.6f, 926.0f};
+  if (!(hfomM > 0.0f)) return 0;                 // unknown
+  for (uint8_t i = 0; i < 7; ++i) {
+    if (hfomM < kBound[i]) return uint8_t(7 - i);
+  }
+  return 0;                                      // 0.5 NM or worse
 }
 
 // ---------------------------------------------------------------------------
@@ -219,6 +243,7 @@ bool decodeFrame(const uint8_t in[kFrameBytes], Decoded& out) {
   const uint8_t version = pkt[0];
   const uint8_t key     = (version >> 5) & 0x03;
   if (key != 0 && key != 3) return false;   // derived-key frames unsupported
+  if ((version & 0x0F) > 1) return false;   // newer than Issue 2: unknown layout
 
   uint8_t* body = pkt + 1;
   if (key == 0) descramble(body);
@@ -234,6 +259,11 @@ bool decodeFrame(const uint8_t in[kFrameBytes], Decoded& out) {
   out.aircraft     = body[6] & 0x1F;
   out.emergency    = (body[6] >> 5) & 0x07;
 
+  // 0x800000 in either coordinate: the sender has no fix (spec G.1.5).
+  if ((body[7] == 0 && body[8] == 0 && body[9] == 0x80) ||
+      (body[10] == 0 && body[11] == 0 && body[12] == 0x80)) {
+    return false;
+  }
   int32_t lat = int32_t(body[7]) | (int32_t(body[8]) << 8) |
                 (int32_t(body[9]) << 16);
   lat <<= 8; lat >>= 1;                     // sign-extend the 24 bit field
@@ -243,13 +273,18 @@ bool decodeFrame(const uint8_t in[kFrameBytes], Decoded& out) {
   out.latitude  = fntToDeg(lat);
   out.longitude = fntToDeg(lon);
 
-  out.groundSpeed = 0.25f * float(decodeUnsVR<uint16_t, 6>(body[13]));
+  out.speedValid  = body[13] != 0xFF;
+  out.groundSpeed = out.speedValid ? 0.25f * float(decodeUnsVR<uint16_t, 6>(body[13])) : 0.0f;
 
   const uint16_t altWord = uint16_t(body[14] | ((body[15] & 0x3F) << 8));
-  out.altitude = float(int32_t(decodeUnsVR<uint32_t, 12>(altWord)) - 320);
+  out.altitudeValid = altWord != 0x3FFF;
+  out.altitude = out.altitudeValid ? float(int32_t(decodeUnsVR<uint32_t, 12>(altWord)) - 320)
+                                   : 0.0f;
 
-  const uint16_t climbWord = uint16_t((body[16] << 2) | (body[15] >> 6));
-  out.climbRate = 0.125f * float(decodeSignVR<int16_t, 6>(climbWord));
+  const uint16_t climbWord = uint16_t(((body[16] & 0x7F) << 2) | (body[15] >> 6));
+  out.climbValid = climbWord != 0x1FF;
+  out.climbRate  = out.climbValid ? 0.125f * float(decodeSignVR<int16_t, 6>(int16_t(climbWord)))
+                                  : 0.0f;
 
   const uint16_t trackWord = uint16_t((body[17] << 1) | (body[16] >> 7));
   out.track = (45.0f / 64.0f) * float(trackWord);

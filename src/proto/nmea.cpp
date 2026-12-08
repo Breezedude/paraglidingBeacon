@@ -19,6 +19,21 @@ char aircraftDigit(AircraftType type) {
 
 }  // namespace
 
+int fixCentiseconds(const char* line, std::size_t len) {
+  // $xxGGA,hhmmss.ss,...  The time is the first field.
+  if (len < 14 || line[0] != '$' || line[6] != ',') return -1;
+  std::size_t i = 7;
+  while (i < len && line[i] >= '0' && line[i] <= '9') ++i;
+  if (i - 7 != 6) return -1;
+  if (i >= len || line[i] != '.') return 0;        // whole seconds only
+  int cs = 0, digits = 0;
+  for (++i; i < len && line[i] >= '0' && line[i] <= '9'; ++i) {
+    if (digits < 2) { cs = cs * 10 + (line[i] - '0'); ++digits; }
+  }
+  if (digits == 1) cs *= 10;
+  return cs;
+}
+
 bool geoidSeparation(const char* line, std::size_t len, float& metres) {
   if (len < 12 || line[0] != '$' || std::strncmp(line + 3, "GGA,", 4) != 0) return false;
 
@@ -93,13 +108,17 @@ std::size_t buildTraffic(char* out, std::size_t cap, const Traffic& t,
     if (heading < 0) heading += 360;
     std::snprintf(track, sizeof(track), "%d", heading);
     std::snprintf(speed, sizeof(speed), "%d", int(std::lround(t.groundSpeed)));
-    std::snprintf(climb, sizeof(climb), "%.1f", double(t.climbRate));
+    if (t.hasClimb) std::snprintf(climb, sizeof(climb), "%.1f", double(t.climbRate));
   }
+  // Without an altitude the relative vertical is left empty, which the data
+  // port allows, rather than placing the aircraft at sea level.
+  char vertical[12] = "";
+  if (t.hasAltitude) std::snprintf(vertical, sizeof(vertical), "%d", int(std::lround(up)));
 
   // <TurnRate> is specified as always empty.
   const int len = std::snprintf(
-      out, cap, "$PFLAA,0,%d,%d,%d,%u,%06X,%s,,%s,%s,%c",
-      int(std::lround(north)), int(std::lround(east)), int(std::lround(up)),
+      out, cap, "$PFLAA,0,%d,%d,%s,%u,%06X,%s,,%s,%s,%c",
+      int(std::lround(north)), int(std::lround(east)), vertical,
       unsigned(t.addressType), unsigned(t.address & 0xFFFFFFu),
       track, speed, climb, aircraftDigit(t.aircraft));
   return (len > 0) ? finish(out, cap, std::size_t(len)) : 0;

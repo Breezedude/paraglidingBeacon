@@ -38,6 +38,8 @@ struct Traffic {
   AircraftType aircraft    = AircraftType::Unknown;
   bool         hasPosition = false;
   bool         hasVelocity = false;
+  bool         hasAltitude = true;     // ADS-L may mark it unavailable
+  bool         hasClimb    = true;
   bool         stealth     = false;
   bool         noTrack     = false;
   int16_t      rssi        = 0;      // dBm, 0 when unknown

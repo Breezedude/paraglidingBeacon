@@ -44,7 +44,15 @@ struct State {
   uint8_t  emergency   = 1;     // 1 = no emergency (spec G.1.4)
   uint8_t  addressTable = 7;    // OGN table
   uint32_t address      = 0;    // 24 bit device address within the table
+  uint8_t  horizontalAccuracy = 0;   // spec G.1.14, see horizontalAccuracyCode()
 };
+
+// Horizontal accuracy category (spec G.1.14) for a 95 % bound in metres. A
+// receiver that reports no such bound gives HDOP instead, and the spec derives
+// the bound from it as 2 * HDOP * 6 m. Uncertified devices have to report it:
+// G.1.17 forbids leaving all quality fields at zero.
+uint8_t horizontalAccuracyCode(float hfomM);
+inline float hfomFromHdop(float hdop) { return 2.0f * hdop * 6.0f; }
 
 // What decodeFrame recovers from a position packet.
 struct Decoded {
@@ -62,6 +70,10 @@ struct Decoded {
   float    groundSpeed  = 0.0f; // m/s
   float    climbRate    = 0.0f; // m/s
   float    track        = 0.0f; // degrees true
+  // Fields the sender marked as unavailable (spec G.1.7 to G.1.10).
+  bool     altitudeValid = true;
+  bool     speedValid    = true;
+  bool     climbValid    = true;
 };
 
 // Builds the complete 24 byte frame: Version, scrambled body, CRC.
@@ -81,7 +93,8 @@ uint32_t checkPI(const uint8_t* frame, std::size_t bytes);
 int correctFrame(uint8_t* frame, std::size_t bytes);
 
 // Validates, descrambles and parses a 24 byte frame. Handles the Key0 and the
-// plaintext variant; frames with derived-key scrambling are rejected.
+// plaintext variant; frames with derived-key scrambling are rejected, as are
+// protocol versions above Issue 2 and positions marked as no fix.
 bool decodeFrame(const uint8_t in[kFrameBytes], Decoded& out);
 
 }  // namespace proto::ads_l

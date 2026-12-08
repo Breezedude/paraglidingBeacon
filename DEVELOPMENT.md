@@ -12,7 +12,8 @@ day to day use see [README.md](README.md).
 | FANET tracking (type 1 in the air, type 7 on the ground) | received by a ground station |
 | FANET name (type 2) | implemented |
 | FLARM legacy V6 and V7 | frame format accepted by a ground station; not yet confirmed with the transmit slots |
-| ADS-L (ED 2022/024/R) | golden vector verified on host; not yet confirmed on air |
+| ADS-L (ED 2022/024/R) | golden vector and the spec's worked examples verified on host; not yet confirmed on air |
+| Four GNSS fixes a second (ADS-L position age) | **not yet run on a device**; the status field `gHz` shows whether the receiver took it |
 | Receive path | implemented, one protocol at a time, off by default |
 | NMEA over Bluetooth, configuration page | in use with a Chromium browser on Windows |
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
@@ -423,6 +424,7 @@ re-derives the identity when the file is older, keeping every other setting.
 | `fSt` | last radio status code, `0` is success |
 | `noMot` | seconds since movement |
 | `air` | transmitting as if flying, see the `air` command |
+| `gHz` | positions per second from the GNSS receiver: 4 as configured, 1 if it ignored that |
 | `utc` | GNSS clock as unix seconds, `0` while unknown; the debug console shows how far it is from the computer's |
 | `geo` | sea level above the WGS84 ellipsoid in metres, from the receiver |
 
@@ -757,8 +759,9 @@ firmware left behind:
 
 | Command | Purpose |
 |---|---|
+| `$PAIR050,250` | four fixes a second, for the 500 ms limit on the age of an ADS-L position. Sentences from the full second mark the UTC second and go to Bluetooth; the others only update the position |
 | `$PAIR066,1,1,1,1,0,0` | GPS, GLONASS, Galileo and BeiDou. Four constellations rather than GPS alone is the single biggest lever on time to first fix and on holding a fix under a wing |
-| `$PAIR062,<id>,<on>` | `GGA` and `RMC` for position, `GSV` for the satellite display; everything else off |
+| `$PAIR062,<id>,<rate>` | `GGA` and `RMC` on every fix, `GSV` on every fourth, for the satellite display; everything else off |
 
 What remains outside the firmware's reach is the antenna: a small one, in a
 case that also holds a transmitter. A cold start, after the backup supply was
@@ -1454,31 +1457,55 @@ in the public domain.
 
 ### ADS-L
 
-ADS-L is the position reporting protocol defined by ED 2022/024/R for light
-aircraft (SRD-860, 868 MHz band). There is no public specification; the field
-layouts, scaling rules and checksum parameters used here were derived from the
-reference decoder and are pinned by a golden vector in the host tests.
+ADS-L is EASA's conspicuity protocol for light aircraft and air sports,
+published as ADS-L 4 SRD-860 (ED Decision 2022/024/R). This implementation
+follows Issue 2 and transmits protocol version 0, the Issue 1 encoding, since
+nothing it sends needs a field Issue 2 added (spec E.1.1: the lowest version
+that encodes the payload).
 
-Physical layer: 2-FSK, 100 kchip/s, 50 kHz deviation, Gaussian shaping BT 0.5,
-sync word `55 99 95 A6 9A 65 A9 6A`, preamble 8, fixed frame length. The two
-channels 868.2 MHz and 868.4 MHz (spec C.2) are alternated for every
-transmission, reconfiguring the modem each time.
+Physical layer: 2-GFSK, 100 kchip/s, 50 kHz deviation, BT 0.5. The radio's
+sync word `55 99 95 A6 9A 65 A9 6A` is the end of the preamble (`01` repeated,
+then `1001 1001`), the Manchester-coded sync word `72 4B` and the
+Manchester-coded length byte `18`, so the radio needs no variable length
+handling. Manchester encoding is 1 -> 01. Frames alternate between 868.2 and
+868.4 MHz (C.2.5).
 
-Frame construction: a 1 byte version plus 20 byte body plus CRC-24
-(`0xFFFA0480`, MSB first, single bit error correction by syndrome), scrambled
-with XXTEA over the first 21 bytes using key index 0 (5 words, 6 rounds), then
-Manchester encoded to 48 bytes on the air. The version byte encodes the key
-index: `0x00` is key 0, `0x03` is plaintext. The decoder accepts both and
-rejects frames using any derived key. The body carries:
+Frame: version byte (protocol version, signature flag, key index, parity type),
+20 byte body, CRC-24 (`0xFFFA0480`, E.3.1, single bit errors repaired by
+syndrome on reception). The body is scrambled with XXTEA, key index 0, 6
+rounds (E.2). The traffic payload:
 
 ```
-type:8 = 0x02, address:32 (bits 0-5 hold the address mapping table, default 7 = OGN),
-time stamp:6 (seconds, wraps at 60), flight state:2 (1 ground, 2 airborne),
-aircraft category:5 (EASA G.1.3), emergency:3 (1 = no emergency),
-latitude x 93206 and longitude x 46603, 24 bit each,
-speed in 0.25 m/s (unsVR6), altitude in metres + 320 (12 bit, saturated),
-climb in 0.125 m/s (signVR6), track as 360/512 degrees
+type 0x02, sender address (6 bit table, 24 bit address), relay flag
+timestamp: quarter seconds since the hour, modulo 60, of the position's fix
+flight state 1 ground / 2 airborne, category (G.1.3), emergency 1
+latitude x 93206, longitude x 46603, 24 bit each
+ground speed 0.25 m/s, altitude above the ellipsoid + 320 m, climb 0.125 m/s,
+all in the exponential encoding of G.1.6; track 360/512 degrees
+quality: SIL, SDA, NIC 0 (uncertified, no protection level); horizontal
+accuracy from HDOP; vertical and velocity accuracy 0 (unknown)
 ```
+
+Rules that shape the transmit side:
+
+| | | |
+|---|---|---|
+| G.1.16 | A position may be at most 500 ms old when it goes out | the receiver reports four times a second (`$PAIR050,250`), and a frame is only built from a fix younger than that. A receiver that keeps reporting once a second is reported as `gHz` 1, and frames then go out anyway, too old |
+| G.1.16 | On the ground once every 10 seconds | while walking as well; Force air lifts it |
+| G.1.17 | Uncertified devices report their accuracy rather than all zeros | HFOM = 2 x HDOP x 6 m (G.1.14) |
+| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | with the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms) and our clock's uncertainty, the 868.2 MHz window is only a few milliseconds wide |
+| C.2 | Backoff after a busy channel 15 to 250 ms | ADS-L only; a frame whose backoff runs past its window is dropped for that second |
+| G.1.7-9 | The all-ones code of a field means "not available" | the largest values encode one below it (236 m/s, 61104 m, -118 m/s) |
+
+The receiver drops frames without a fix (`0x800000`) and with a protocol
+version above Issue 2, and leaves altitude, speed or climb out of `$PFLAA`
+when the sender marked them unavailable. The Issue 2 categories 14 to 17 are
+mapped.
+
+Not implemented: the Status payload (G.2), the O band, signatures,
+forcing a frame through a channel held busy for 3 s (D.3, optional). Hang
+gliders go out as category 7, shared with paragliders: their own category, 16,
+would need protocol version 1, which Issue 1 receivers cannot read.
 
 ---
 
@@ -1520,6 +1547,11 @@ climb in 0.125 m/s (signVR6), track as 360/512 degrees
   not been heard in flight.
 - The magnetometer is not calibrated; the heading in `$PCPROBE` is only as good
   as the board's magnetic environment allows.
+- Planned: ADS-B reception on the MeshTracker X1, as a fourth protocol to
+  receive. The LR2021 can demodulate 1090 MHz in its OOK mode, outside the
+  frequency range its data sheet specifies, through an antenna tuned for
+  868 MHz; it would listen between our own transmissions. To be measured on a
+  device before anything is built on it.
 - Planned: recording the flight into the external flash (8 MB on both
   boards), for download over Bluetooth as IGC.
 - FANET weather wind and gust scaling follows the published convention of a

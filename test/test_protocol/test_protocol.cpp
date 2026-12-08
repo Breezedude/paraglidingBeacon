@@ -21,6 +21,7 @@
 #include "proto/flarm.h"
 #include "proto/nmea.h"
 #include "proto/report.h"
+#include "proto/xxtea.h"
 #include "proto/ads_l.h"
 
 using namespace proto;
@@ -386,6 +387,119 @@ void test_ads_l_exp_encoding_examples() {
   TEST_ASSERT_EQUAL_HEX8(0x48, climbWord);
 }
 
+
+// The largest values each field can carry, and the codes just above them
+// that mean "not available" (spec G.1.7 to G.1.9).
+void test_ads_l_limits_are_not_the_invalid_codes() {
+  ads_l::State s = sampleAdslState();
+  uint8_t body[ads_l::kPayloadBytes] = {};
+  auto climbOf = [&](float v) {
+    s.climbRate = v;
+    ads_l::buildBody(s, body);
+    return uint16_t(((body[16] & 0x7F) << 2) | (body[15] >> 6));
+  };
+
+  s.groundSpeed = 300.0f;
+  s.altitude    = 70000.0f;
+  ads_l::buildBody(s, body);
+  TEST_ASSERT_EQUAL_HEX8(0xFE, body[13]);                         // 236 m/s or more
+  TEST_ASSERT_EQUAL_HEX16(0x3FFE, uint16_t(body[14] | ((body[15] & 0x3F) << 8)));
+
+  s.altitude = 61104.0f;
+  ads_l::buildBody(s, body);
+  TEST_ASSERT_EQUAL_HEX16(0x3FFE, uint16_t(body[14] | ((body[15] & 0x3F) << 8)));
+
+  TEST_ASSERT_EQUAL_HEX16(0x0FF, climbOf(150.0f));                // 119 m/s or more
+  TEST_ASSERT_EQUAL_HEX16(0x1FE, climbOf(-150.0f));               // -118 m/s or less
+  TEST_ASSERT_EQUAL_HEX16(0x148, climbOf(-10.0f));
+  TEST_ASSERT_EQUAL_HEX16(0x101, climbOf(-0.125f));
+}
+
+// G.1.14: the category boundaries, and HFOM = 2 * HDOP * 6 m.
+void test_ads_l_horizontal_accuracy() {
+  TEST_ASSERT_EQUAL_UINT8(0, ads_l::horizontalAccuracyCode(0.0f));
+  TEST_ASSERT_EQUAL_UINT8(7, ads_l::horizontalAccuracyCode(2.9f));
+  TEST_ASSERT_EQUAL_UINT8(6, ads_l::horizontalAccuracyCode(3.0f));
+  TEST_ASSERT_EQUAL_UINT8(5, ads_l::horizontalAccuracyCode(10.0f));
+  TEST_ASSERT_EQUAL_UINT8(4, ads_l::horizontalAccuracyCode(30.0f));
+  TEST_ASSERT_EQUAL_UINT8(3, ads_l::horizontalAccuracyCode(92.6f));
+  TEST_ASSERT_EQUAL_UINT8(2, ads_l::horizontalAccuracyCode(185.2f));
+  TEST_ASSERT_EQUAL_UINT8(1, ads_l::horizontalAccuracyCode(555.6f));
+  TEST_ASSERT_EQUAL_UINT8(0, ads_l::horizontalAccuracyCode(926.0f));
+  // A good fix, HDOP 0.9: 10.8 m, category 5.
+  TEST_ASSERT_EQUAL_UINT8(5, ads_l::horizontalAccuracyCode(ads_l::hfomFromHdop(0.9f)));
+
+  ads_l::State s = sampleAdslState();
+  s.horizontalAccuracy = 5;
+  uint8_t body[ads_l::kPayloadBytes] = {};
+  ads_l::buildBody(s, body);
+  TEST_ASSERT_EQUAL_HEX8(0x00, body[18]);   // SIL, SDA and NIC stay 0
+  TEST_ASSERT_EQUAL_HEX8(0x05, body[19]);
+}
+
+// A frame built by hand from a body, scrambled and checked as a sender would.
+void frameFromBody(uint8_t version, const uint8_t body[ads_l::kPayloadBytes],
+                   uint8_t frame[ads_l::kFrameBytes]) {
+  frame[0] = version;
+  uint32_t w[5];
+  for (int i = 0; i < 5; ++i) w[i] = loadLE32(body + 4 * i);
+  xxteaEncryptKey0(w, 5, 6);
+  for (int i = 0; i < 5; ++i) storeLE32(frame + 1 + 4 * i, w[i]);
+  const uint32_t crc = ads_l::crcAppend(frame, 1 + ads_l::kPayloadBytes);
+  frame[21] = uint8_t(crc >> 16);
+  frame[22] = uint8_t(crc >> 8);
+  frame[23] = uint8_t(crc);
+}
+
+void test_ads_l_receiver_honours_unavailable_fields() {
+  uint8_t body[ads_l::kPayloadBytes] = {};
+  ads_l::buildBody(sampleAdslState(), body);
+  body[13] = 0xFF;                                         // no ground speed
+  body[14] = 0xFF; body[15] = 0xFF; body[16] |= 0x7F;      // no altitude, no climb
+  uint8_t frame[ads_l::kFrameBytes];
+  frameFromBody(0x01, body, frame);
+
+  ads_l::Decoded d;
+  TEST_ASSERT_TRUE(ads_l::decodeFrame(frame, d));
+  TEST_ASSERT_FALSE(d.speedValid);
+  TEST_ASSERT_FALSE(d.altitudeValid);
+  TEST_ASSERT_FALSE(d.climbValid);
+  TEST_ASSERT_FLOAT_WITHIN(1.1e-5, 52.0, d.latitude);
+
+  // No fix: not an aircraft at all.
+  ads_l::buildBody(sampleAdslState(), body);
+  body[7] = 0x00; body[8] = 0x00; body[9] = 0x80;
+  frameFromBody(0x01, body, frame);
+  TEST_ASSERT_FALSE(ads_l::decodeFrame(frame, d));
+
+  // A protocol version this decoder does not know.
+  ads_l::buildBody(sampleAdslState(), body);
+  frameFromBody(0x02, body, frame);
+  TEST_ASSERT_FALSE(ads_l::decodeFrame(frame, d));
+}
+
+void test_fix_centiseconds() {
+  const char full[]    = "$GNGGA,131159.000,4753.4774,N,01211.6496,E,1,12,0.8,517.3,M,46.9,M,,*4A";
+  const char quarter[] = "$GNRMC,131159.250,A,4753.4774,N,01211.6496,E,0.0,0.0,301126,,,A*55";
+  const char half[]    = "$GPGGA,131159.5,4753.4774,N,01211.6496,E,1,12,0.8,517.3,M,46.9,M,,*4A";
+  const char none[]    = "$GNGGA,,,,,,0,00,99.9,,M,,M,,*56";
+  TEST_ASSERT_EQUAL_INT(0, nmea::fixCentiseconds(full, sizeof(full) - 1));
+  TEST_ASSERT_EQUAL_INT(25, nmea::fixCentiseconds(quarter, sizeof(quarter) - 1));
+  TEST_ASSERT_EQUAL_INT(50, nmea::fixCentiseconds(half, sizeof(half) - 1));
+  TEST_ASSERT_EQUAL_INT(-1, nmea::fixCentiseconds(none, sizeof(none) - 1));
+}
+
+void test_nmea_traffic_without_altitude() {
+  Traffic t;
+  t.latitude = 47.001; t.longitude = 11.0; t.hasPosition = true;
+  t.hasAltitude = false;
+  nmea::Own own;
+  own.latitude = 47.0; own.longitude = 11.0; own.altitude = 1000.0f; own.valid = true;
+  char line[128];
+  const size_t n = nmea::buildTraffic(line, sizeof(line), t, own);
+  TEST_ASSERT_TRUE(n > 0);
+  TEST_ASSERT_EQUAL_STRING_LEN("$PFLAA,0,111,0,,", line, 16);
+}
 
 // ---------------------------------------------------------------------------
 //  Receive side
@@ -784,6 +898,11 @@ int main(int, char**) {
   RUN_TEST(test_ads_l_single_bit_error_is_repaired);
   RUN_TEST(test_ads_l_multiple_bit_errors_are_detected);
   RUN_TEST(test_ads_l_exp_encoding_examples);
+  RUN_TEST(test_ads_l_limits_are_not_the_invalid_codes);
+  RUN_TEST(test_ads_l_horizontal_accuracy);
+  RUN_TEST(test_ads_l_receiver_honours_unavailable_fields);
+  RUN_TEST(test_fix_centiseconds);
+  RUN_TEST(test_nmea_traffic_without_altitude);
 
   RUN_TEST(test_manchester_decode_is_the_inverse_of_encode);
   RUN_TEST(test_flarm_v6_round_trip);

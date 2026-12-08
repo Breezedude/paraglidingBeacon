@@ -77,10 +77,15 @@ struct Window {
 
 // Nominal times. With the receiver's latency unknown to within roughly
 // -60..+120 ms, the actual emissions fall between 410 and 790 ms for the two
-// windows in slot 0 and between 810 and 1115 ms for the one in slot 1.
+// windows in slot 0 and between 800 and 1000 ms for the one in slot 1.
+//
+// ADS-L has a slot of its own besides: its "Direct" slot ends at 1000 ms
+// (spec C.5), which together with the 800 ms where slot 1 begins leaves the
+// lower window a few milliseconds wide. A frame that finds the channel busy
+// there waits longer than that and is dropped for the second.
 constexpr Window kFlarmWindow     {470, 540, 600};   // slot 0, 868.2 MHz
 constexpr Window kAdslUpperWindow {600, 660, 670};   // slot 0, 868.4 MHz
-constexpr Window kAdslLowerWindow {870, 980, 995};   // slot 1, 868.2 MHz
+constexpr Window kAdslLowerWindow {860, 866, 872};   // slot 1, 868.2 MHz
 
 // LoRa frames are not slotted, but they occupy the radio for some tens of
 // milliseconds, so they are kept clear of the windows above.

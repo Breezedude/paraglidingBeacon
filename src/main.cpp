@@ -108,6 +108,11 @@ constexpr uint32_t kFixLossGraceMs = 10000;
 // level, a difference of 45 to 50 m around the Alps.
 float geoidM = 0.0f;
 
+// When the last position sentence arrived, and whether the receiver reports
+// more often than once a second (it is asked to, see kGnssSetup).
+uint32_t lastFixMs     = 0;
+uint32_t lastSubSecondFixMs = 0;
+
 // Assembles complete NMEA sentences so they can be forwarded intact.
 char    nmeaLine[100];
 uint8_t nmeaLen = 0;
@@ -624,12 +629,17 @@ const char *const kGnssSetup[] = {
     // under a wing.     GPS GLO GAL BDS QZSS NAVIC
     "$PAIR066,1,1,1,1,0,0",
 
-    // Only the sentences that are actually read: position, and the satellites
-    // in view for the display and the LED.
+    // Four positions a second. ADS-L may carry a position at most 500 ms old
+    // (spec G.1.16), and its slots begin 600 and 860 ms after the second:
+    // with one fix a second, every frame would be too old.
+    "$PAIR050,250",
+
+    // Only the sentences that are actually read: position on every fix, and
+    // the satellites in view, for the LED, once a second.
     "$PAIR062,0,1",   // GGA on
     "$PAIR062,1,0",   // GLL off
     "$PAIR062,2,0",   // GSA off
-    "$PAIR062,3,1",   // GSV on
+    "$PAIR062,3,4",   // GSV every fourth fix
     "$PAIR062,4,1",   // RMC on
     "$PAIR062,5,0",   // VTG off
     "$PAIR062,6,0",   // ZDA off
@@ -813,18 +823,23 @@ void pollGnss() {
           }
         }
       }
+      const bool gga = nmeaLen > 6 && !memcmp(nmeaLine + 3, "GGA", 3);
+      const bool rmc = nmeaLen > 6 && !memcmp(nmeaLine + 3, "RMC", 3);
+      const int  cs  = (gga || rmc) ? nmea::fixCentiseconds(nmeaLine, nmeaLen) : -1;
+      const bool fullSecond = cs <= 0;
       // The position sentence leads each report, which makes its arrival the
-      // best available mark for where the UTC second started.
-      if (nmeaLen > 6 && !memcmp(nmeaLine + 3, "GGA", 3)) {
-        utcClock.onReport(millis());
+      // best available mark for where the UTC second started. Only the report
+      // on the full second marks it; the three in between would not.
+      if (gga) {
+        lastFixMs = millis();
+        if (!fullSecond) lastSubSecondFixMs = lastFixMs;
+        if (fullSecond) utcClock.onReport(lastFixMs);
         nmea::geoidSeparation(nmeaLine, nmeaLen, geoidM);
       }
-      // Only the sentences cockpit applications need. The full GNSS stream
-      // exceeds what the BLE link can carry and would starve the responses.
-      if (nmeaLen > 6 && (!memcmp(nmeaLine + 3, "GGA", 3) ||
-                          !memcmp(nmeaLine + 3, "RMC", 3))) {
-        bleWriteNmea(nmeaLine, nmeaLen);
-      }
+      // Only the sentences cockpit applications need, once a second. The full
+      // GNSS stream exceeds what the BLE link can carry and would starve the
+      // responses.
+      if ((gga || rmc) && fullSecond) bleWriteNmea(nmeaLine, nmeaLen);
       nmeaLen = 0;
     } else if (nmeaLen >= sizeof(nmeaLine) - 3) {
       nmeaLen = 0;
@@ -1053,10 +1068,22 @@ proto::ads_l::Aircraft adslCategory(uint8_t fanetType) {
   }
 }
 
-// Quarter seconds into the current hour (spec G.1.1). Values 60..63 are
-// forbidden, so the count wraps at 60 rather than 64.
-uint8_t adslTimestamp(uint32_t utcSeconds) {
-  return uint8_t(((utcSeconds % 3600UL) * 4UL) % 60UL);
+// Quarter seconds since the full hour, modulo 60, of the position's fix
+// (spec G.1.1). Values 60..63 are forbidden, so the count wraps at 60.
+uint8_t adslTimestamp(uint32_t utcSeconds, int centiseconds) {
+  return uint8_t(((utcSeconds % 3600UL) * 4UL + uint32_t(centiseconds) / 25U) % 60UL);
+}
+
+// A position may go out in ADS-L for this long after its fix (spec G.1.16).
+// The sentence arrives some 90 ms after the fix, see slot_clock.h.
+constexpr uint32_t kAdslMaxAgeMs = 500;
+
+bool adslFixFresh() {
+  // A receiver that ignores the request for four fixes a second only ever has
+  // old positions in the slots. Sending them anyway is the lesser evil than
+  // not appearing in ADS-L at all; the status field gHz says which it is.
+  if (millis() - lastSubSecondFixMs > 5000) return true;
+  return millis() - lastFixMs + timing::kSentenceLatencyMs <= kAdslMaxAgeMs;
 }
 
 void sendAdsl() {
@@ -1070,8 +1097,10 @@ void sendAdsl() {
                                                   : timing::kAdslLowerWindow;
   if (!adslSlot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
 
-  // Full cadence while moving; one frame every ten seconds while lying still.
-  if (!motionActive() && !idleTrackingDue(lastIdleAdslMs)) return;
+  // Full cadence while flying and moving; on the ground once every ten seconds,
+  // which the spec asks for (G.1.16) whether the pilot walks or not.
+  if ((!motionActive() || !sendAsAirborne()) && !idleTrackingDue(lastIdleAdslMs)) return;
+  if (!adslFixFresh()) return;
 
   const gnss::Position& fix = gnssFilter.position();
 
@@ -1088,7 +1117,12 @@ void sendAdsl() {
   s.aircraft    = uint8_t(adslCategory(cfg.acType));
   s.timestamp   = adslTimestamp(toUnixTime(gps.date.year(), gps.date.month(),
                                            gps.date.day(), gps.time.hour(),
-                                           gps.time.minute(), gps.time.second()));
+                                           gps.time.minute(), gps.time.second()),
+                                gps.time.centisecond());
+  if (gps.hdop.isValid() && gps.hdop.value() > 0) {
+    s.horizontalAccuracy = proto::ads_l::horizontalAccuracyCode(
+        proto::ads_l::hfomFromHdop(float(gps.hdop.hdop())));
+  }
   s.flightState = sendAsAirborne() ? 2 : 1;   // spec G.1.2
 
   uint8_t frame[proto::ads_l::kFrameBytes];
@@ -1367,6 +1401,11 @@ AircraftType adslToNmeaAircraft(uint8_t category) {
     case 11:
     case 12:
     case 13: return AircraftType::Uav;
+    // Added in Issue 2 of the specification.
+    case 14: return AircraftType::Uav;            // model plane
+    case 15: return AircraftType::Helicopter;     // heavy rotorcraft
+    case 16: return AircraftType::HangGlider;
+    case 17: return AircraftType::Powered;        // paramotor
     default: return AircraftType::Unknown;
   }
 }
@@ -1598,9 +1637,11 @@ void pollRadio() {
       t.groundSpeed = d.groundSpeed;
       t.climbRate   = d.climbRate;
       t.track       = d.track;
+      t.hasAltitude = d.altitudeValid;
+      t.hasClimb    = d.climbValid;
       t.aircraft    = adslToNmeaAircraft(d.aircraft);
       t.hasPosition = true;
-      t.hasVelocity = true;
+      t.hasVelocity = d.speedValid;
       t.rssi        = radio.lastRssi();
       reportTraffic(t);
       break;
@@ -1697,6 +1738,7 @@ void fillStatus(LiveStatus& st) {
   st.radioOk    = radio.ready();
   st.forceAir   = forceAir;
   st.utc        = gnssUnixTime();
+  st.gnssHz     = (lastSubSecondFixMs && millis() - lastSubSecondFixMs < 5000) ? 4 : 1;
   st.geoidM     = geoidM;
   st.board      = board().name;
   st.baro       = varioSensors.hasBaro();
