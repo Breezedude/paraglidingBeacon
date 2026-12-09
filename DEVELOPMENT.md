@@ -322,7 +322,7 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 Replies:
 
 ```json
-{"r":"hello","v":1,"fw":"0.4.0","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","rx","vario"]}
+{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","rx","vario"]}
 {"r":"cfg","cfg":{...}}
 {"r":"ok","cmd":"set"}
 {"r":"err","cmd":"set","msg":"missing cfg"}
