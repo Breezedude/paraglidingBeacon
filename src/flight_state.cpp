@@ -6,6 +6,7 @@ namespace flight {
 
 void Detector::reset() {
   haveStreak_ = false;
+  haveFirst_  = false;
   sinceMs_    = 0;
 }
 
@@ -20,10 +21,18 @@ void Detector::startStreak(uint32_t nowMs, bool air, float altitude) {
 State Detector::update(uint32_t nowMs, float groundSpeed, float climbRate, float altitude) {
   const float climb = std::fabs(climbRate);
 
+  if (!haveFirst_) {
+    haveFirst_ = true;
+    firstMs_   = nowMs;
+  }
+  const bool altitudeSettled = nowMs - firstMs_ >= kAltitudeSettleMs;
+
   // Either being fast or moving vertically counts as flying. They are taken
   // separately on purpose: into wind the speed disappears, and in still air
-  // above flat ground the climb does.
-  const bool airEvidence = groundSpeed >= kAirborneSpeed || climb >= kAirborneClimb;
+  // above flat ground the climb does. Vertical movement only once the
+  // receiver's altitude can be believed.
+  const bool airEvidence = groundSpeed >= kAirborneSpeed ||
+                           (altitudeSettled && climb >= kAirborneClimb);
 
   // Being on the ground is the stronger claim and needs everything at once.
   const bool groundEvidence = groundSpeed <= kGroundSpeed && climb <= kGroundClimb;

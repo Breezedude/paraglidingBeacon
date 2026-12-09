@@ -64,8 +64,44 @@ void test_flying_is_recognised_by_speed() {
 void test_flying_is_recognised_by_climb_alone() {
   Detector d;
   uint32_t t = 0;
+  feed(d, t, 90, 0.2f, 0.0f, 1000.0f);         // switched on a while ago
   // Thermalling with no ground speed at all, which a speed rule would miss.
   TEST_ASSERT_TRUE(feed(d, t, 10, 0.5f, 2.0f, 1000.0f) == State::Airborne);
+}
+
+// What a receiver does after its first fix, as recorded on a table: the
+// altitude comes in over half a minute, faster than a thermal lifts.
+void test_the_altitude_settling_after_the_first_fix_is_not_a_flight() {
+  Detector d;
+  uint32_t t = 0;
+  const float climb[] = {-1.3f, -1.2f, -1.1f, -0.8f, -0.1f, 0.5f, 0.8f, 1.0f, 1.3f, 1.4f,
+                         1.3f,  1.2f,  1.0f,  0.9f,  0.8f,  0.7f, 0.7f, 0.6f, 0.5f, 0.4f};
+  float altitude = 486.0f;
+  for (float c : climb) {
+    t += 1000;
+    altitude += c;
+    TEST_ASSERT_TRUE(d.update(t, 0.1f, c, altitude) == State::Ground);
+  }
+  TEST_ASSERT_TRUE(feed(d, t, 120, 0.1f, 0.0f, altitude) == State::Ground);
+}
+
+void test_speed_counts_while_the_altitude_settles() {
+  Detector d;
+  uint32_t t = 0;
+  // Switched on in the air: no waiting for the altitude.
+  TEST_ASSERT_TRUE(feed(d, t, 7, 10.0f, 1.5f, 1500.0f) == State::Airborne);
+}
+
+void test_the_altitude_settles_again_after_a_lost_fix() {
+  Detector d;
+  uint32_t t = 0;
+  feed(d, t, 90, 0.2f, 0.0f, 700.0f);
+  d.reset();
+  // The first readings after the fix came back, drifting as after a start.
+  TEST_ASSERT_TRUE(feed(d, t, 20, 0.2f, 1.4f, 700.0f) == State::Ground);
+  // Once that is over, the same climb is a flight.
+  feed(d, t, 45, 0.2f, 0.0f, 728.0f);
+  TEST_ASSERT_TRUE(feed(d, t, 10, 0.2f, 1.4f, 728.0f) == State::Airborne);
 }
 
 void test_headwind_does_not_land_the_aircraft() {
@@ -184,6 +220,9 @@ int main() {
   RUN_TEST(test_running_downhill_is_not_flying);
   RUN_TEST(test_flying_is_recognised_by_speed);
   RUN_TEST(test_flying_is_recognised_by_climb_alone);
+  RUN_TEST(test_the_altitude_settling_after_the_first_fix_is_not_a_flight);
+  RUN_TEST(test_speed_counts_while_the_altitude_settles);
+  RUN_TEST(test_the_altitude_settles_again_after_a_lost_fix);
   RUN_TEST(test_headwind_does_not_land_the_aircraft);
   RUN_TEST(test_hanging_still_in_lift_does_not_land_the_aircraft);
   RUN_TEST(test_landing_is_recognised_once_it_lasts);

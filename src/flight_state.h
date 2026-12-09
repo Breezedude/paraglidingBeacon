@@ -42,6 +42,15 @@ constexpr float kGroundAltitudeRange = 15.0f;   // m
 constexpr uint32_t kTakeoffMs = 5000;
 constexpr uint32_t kLandingMs = 45000;
 
+// A receiver that has just found its position is still finding its altitude.
+// On a table, the altitude was seen to come in 20 m over half a minute, at up
+// to 1.4 m/s: a climb no thermal is needed for, and one that had every beacon
+// report a flight a few seconds after being switched on. For this long after
+// the first position, or the first one after a loss, vertical movement is
+// therefore not taken as a sign of flying. Speed still is, so a beacon that is
+// switched on in the air, or minutes before a launch, is not held back.
+constexpr uint32_t kAltitudeSettleMs = 60000;
+
 class Detector {
  public:
   // One step per position report. Speed and climb are in m/s, altitude in
@@ -52,7 +61,8 @@ class Detector {
   bool  airborne() const { return state_ == State::Airborne; }
 
   // Forgets the evidence collected so far but keeps the state; used when the
-  // fix was lost and the readings in between mean nothing.
+  // fix was lost and the readings in between mean nothing. The altitude has
+  // to settle again after that, as after the first fix.
   void reset();
 
  private:
@@ -60,6 +70,8 @@ class Detector {
   uint32_t sinceMs_     = 0;      // when the current evidence streak began
   bool     streakAir_   = false;  // what the streak is evidence for
   bool     haveStreak_  = false;
+  bool     haveFirst_   = false;  // a reading since the start or the last reset
+  uint32_t firstMs_     = 0;      // when that reading came
   float    altMin_      = 0.0f;
   float    altMax_      = 0.0f;
 
