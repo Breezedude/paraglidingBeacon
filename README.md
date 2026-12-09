@@ -15,6 +15,43 @@ app, and it looks after its own battery.
 It is firmware for the European 868 MHz band, and a hobby project: see
 [Before you fly with it](#before-you-fly-with-it).
 
+**In this document**
+
+- [Quick start](#quick-start)
+- [What it does](#what-it-does)
+- [Which device](#which-device)
+- [Installing the firmware](#installing-the-firmware)
+- [Using it](#using-it): button, LED and sounds
+- [Settings](#settings)
+- [Which protocols to switch on](#which-protocols-to-switch-on)
+- [Checking that it works](#checking-that-it-works)
+- [Connecting a navigation app](#connecting-a-navigation-app)
+- [Receiving other aircraft](#receiving-other-aircraft)
+- [Before you fly with it](#before-you-fly-with-it)
+- [Questions and problems](#questions-and-problems)
+
+---
+
+## Quick start
+
+1. **Get a SenseCAP T1000-E**, the version sold "for Meshtastic". See
+   [Which device](#which-device) for the others.
+2. **Install the firmware**: download `firmware.uf2` from the
+   [releases](https://github.com/Breezedude/paraglidingBeacon/releases), put
+   the device into update mode and copy the file onto the drive it shows.
+   [Step by step](#installing-the-firmware).
+3. **Switch it on**: press the button briefly, release, press again and hold
+   for half a second. Outdoors it finds its position, the first time after
+   a few minutes and later within seconds, and says so with two rising tones.
+4. **Set it up** at [beacon.breezedude.de](https://beacon.breezedude.de/) in
+   Chrome or Edge: your name, your aircraft, and
+   [which protocols to transmit](#which-protocols-to-switch-on).
+5. **Check that others see you**, once, before you rely on it:
+   [Checking that it works](#checking-that-it-works).
+
+Out of the box it transmits FANET only, as a paraglider, under a name made of
+`Beacon-` and four characters of its own.
+
 ---
 
 ## What it does
@@ -27,7 +64,9 @@ no ground speed does not read as a walk.
 **Sends your position on three protocols at once.** FANET reaches other pilots
 and the OGN ground station network. FLARM reaches gliders and towplanes. ADS-L
 reaches air traffic and light aircraft (ED 2022/024/R, 868 MHz). All three run
-from the one radio in the device, so you appear on all of them.
+from the one radio in the device, so you appear on all of them. Which of them
+you need is explained under
+[Which protocols to switch on](#which-protocols-to-switch-on).
 
 **Configured from your browser.** Open
 [beacon.breezedude.de](https://beacon.breezedude.de/), press connect, change
@@ -52,6 +91,23 @@ having to look at a screen.
 
 ---
 
+## Which device
+
+| Device | State | Install with |
+|---|---|---|
+| **SenseCAP T1000-E for Meshtastic** | the device this firmware is developed and flown on | `firmware.uf2` |
+| SenseCAP T1000-E for MeshCore | same hardware, not tested | `firmware.uf2`, if `INFO_UF2.TXT` names SoftDevice S140 7.3.0, see below |
+| SenseCAP T1000-E for LoRaWAN | same hardware with Seeed's own bootloader; not tested, and Seeed warns against installing other firmware on it | not recommended |
+| Seeed MeshTracker X1 | supported in the code, **not yet run on a device** | `firmware.uf2` |
+
+If you are buying one for this, take the T1000-E for Meshtastic.
+
+The MeshTracker X1 adds a barometer, which makes the vario quick and steady,
+and a time signal from its satellite receiver that lets the beacon place its
+transmissions more exactly. Until someone has flown it, expect surprises.
+
+---
+
 ## Installing the firmware
 
 The firmware is a `.uf2` file, and installing it is a drag and drop with no
@@ -70,6 +126,11 @@ If in doubt, open `INFO_UF2.TXT` on the drive the device shows in step 2. A
 line `SoftDevice: S140 7.3.0` means the first file is the right one. Anything
 else there means the second, which brings that version along. Neither file
 touches the bootloader, so a copy that goes wrong can simply be repeated.
+
+**The bootloader stays as it is.** Some other firmware for this device asks
+for an older bootloader to be installed first. This one does not: it is built
+for what the device is delivered with. A device that was changed for such
+firmware takes `firmware-full.uf2`.
 
 The first start clears the settings that earlier firmware stored on the
 device.
@@ -194,8 +255,10 @@ Worth setting at least once:
 - **Name** — what other pilots see; until you set one it is `Beacon-`
   followed by the same four characters as in the Bluetooth name
 - **Aircraft** — paraglider, hang glider, glider and so on
-- **Transmit** — FANET, FLARM and ADS-L can each be switched on or off, and
-  **Online visibility** says whether tracking sites may show you
+- **Transmit** — FANET, FLARM, ADS-L and ADS-L LDR can each be switched on or
+  off, see [Which protocols to switch on](#which-protocols-to-switch-on).
+  **Online visibility** says whether tracking sites may show you; it is part
+  of the FANET signal
 - **Listen before talk** — on by default. The beacon checks that the channel is
   free before each transmission, which lets it use more airtime. Switched off,
   it keeps to the 1 % airtime the band allows otherwise, and FANET then goes out
@@ -216,8 +279,101 @@ Changes take effect as you make them and are stored shortly afterwards, so
 there is nothing to confirm.
 
 The page also shows live status: satellites, position, battery, how long the
-device has been lying still, and transmission counters for FANET, FLARM and
-ADS-L.
+device has been lying still, and a counter for each protocol that goes up with
+every transmission.
+
+---
+
+## Which protocols to switch on
+
+Four switches, and the tempting answer is all of them. Each one is a radio
+signal of its own, on a band everybody in the air shares, so the better rule
+is: **switch on what somebody around you can receive.**
+
+| Protocol | Who receives it | Worth knowing |
+|---|---|---|
+| **FANET** | Other paragliders and hang gliders with a FANET instrument, FANET and OGN ground stations, and through them the live-tracking sites | The only one that carries your name. On by default |
+| **FLARM** | Gliders, tow planes, helicopters and many light aircraft, and OGN ground stations | What makes powered and glider traffic see you. Not made or approved by FLARM, see [Before you fly with it](#before-you-fly-with-it) |
+| **ADS-L** | OGN ground stations and a growing number of new instruments | The European standard that is meant to replace the mix of protocols. Few aircraft receive it yet |
+| **ADS-L LDR** | Receivers of ADS-L's other channel on 869.5 MHz. PilotAware, common in the United Kingdom, has moved its devices and ground stations to it | The same data as ADS-L, sent once more on another frequency at the radio's full power. New, and not yet tried against any receiver |
+
+What to choose:
+
+| You fly | Switch on |
+|---|---|
+| A paraglider or hang glider, mostly among others like you | **FANET** |
+| Where gliders, helicopters or light aircraft fly as well, which is most of the Alps | **FANET and FLARM** |
+| And you want to be on the coming standard too | add **ADS-L** |
+| In the United Kingdom, or wherever PilotAware is in use | add **ADS-L LDR** |
+
+If in doubt: **FANET and FLARM**.
+
+**What it costs to switch on more**
+
+- **Room on the band.** Every transmission occupies the frequency for a few
+  milliseconds, and nobody else nearby can be heard in that moment. One beacon
+  does not matter. A hundred pilots at one launch, each sending everything,
+  do.
+- **A little battery.** Transmitting is short and costs little next to the
+  satellite receiver; the difference between one protocol and all four is
+  small. ADS-L LDR takes the most, because it goes out at full power. What
+  really costs battery is [receiving](#receiving-other-aircraft).
+- **Nothing in visibility.** The protocols have their own places in every
+  second and do not get in each other's way, as long as **Listen before talk**
+  stays on.
+
+**Leave Listen before talk on.** With it, the beacon checks that the frequency
+is free before each transmission, and may then transmit more often. Switched
+off, the law allows less airtime in total: FLARM and ADS-L together use nearly
+all of it, and FANET, the one with your name, is then sent only rarely.
+
+**One aircraft everywhere.** All protocols use the same address, so a receiver
+that hears you on two of them shows one aircraft, not two.
+
+**On the ground everything slows down.** Lying still, each protocol drops to
+one position in ten seconds, and walking is reported as walking.
+
+---
+
+## Checking that it works
+
+Worth doing once after installing, and again after an update. It takes a
+second device or a tracking site, and a few minutes outdoors.
+
+**1. The beacon itself.** After switching on, wait for the two rising tones:
+it has a position. From then on the green LED flashes briefly with every
+transmission. No flashes means nothing is being sent: without a position the
+beacon stays silent on purpose.
+
+**2. The counters.** Open [beacon.breezedude.de](https://beacon.breezedude.de/)
+and connect. Under **Sending** each protocol that is switched on shows a
+number that goes up. A protocol whose number stands still is not getting
+out.
+
+**3. Make it look like flying.** On the ground the beacon reports that it is
+on the ground, and many instruments and tracking sites hide such traffic, so
+a working beacon can look dead on a table. For testing:
+
+1. On the settings page, scroll to the very bottom and click **Enable debug**.
+2. In the debug section that appears, switch on **Force air**.
+
+The beacon now transmits as if flying, at the full rate, until you switch
+Force air off or switch the beacon off. It forgets the setting when switched
+off, so it cannot stay on by accident.
+
+**4. Look for yourself.**
+
+- **A second instrument** that receives FANET or FLARM: you should appear on
+  its traffic display or map within a few seconds. Keep the two a few metres
+  apart; receivers right next to a transmitter can be overloaded.
+- **Online**, on a site that shows Open Glider Network traffic such as
+  [live.glidernet.org](https://live.glidernet.org/). That only works within
+  range of a ground station, and for FANET with **Online visibility** on.
+  To appear by name, register the address shown under **Identifiers** at
+  [ddb.glidernet.org](https://ddb.glidernet.org/).
+
+Seen on the second instrument but not online usually means there is no ground
+station in range, not that the beacon is faulty.
 
 ---
 
@@ -278,13 +434,16 @@ firmware has no settings for other regions and must not be used there.
 
 **Transmit power is your responsibility.** The band allows 25 mW e.r.p., about
 14 dBm, which is the default. The setting goes higher, and the small antenna in
-the case loses some of it, but what leaves the device is up to you.
+the case loses some of it, but what leaves the device is up to you. ADS-L LDR
+is the exception: its frequency lies in a band that allows 500 mW, and it is
+always sent at the radio's full 22 dBm, whatever the setting says.
 
 **Not certified, and not a safety device.** It is not approved equipment of
 any kind, it does not replace looking out, and nobody guarantees that another
 aircraft receives you. FLARM and ADS-L in particular are still experimental
 here: FANET is the protocol that has been checked against a ground station
-most thoroughly.
+most thoroughly, and ADS-L LDR has not been checked against a receiver at
+all.
 
 **Independent.** This project is not affiliated with or endorsed by Seeed
 Studio, FLARM Technology or the Open Glider Network. Names and trademarks
@@ -294,6 +453,21 @@ belong to their owners.
 licences, listed in [LICENSE.txt](LICENSE.txt). `firmware-full.uf2` also
 contains the SoftDevice S140 7.3.0 by Nordic Semiconductor, unchanged, under
 [Nordic's licence](licenses/nordic-softdevice.txt).
+
+---
+
+## Questions and problems
+
+Ask in the
+[issues](https://github.com/Breezedude/paraglidingBeacon/issues); a look
+through the closed ones may already answer it. A report is much easier to act
+on with:
+
+- the firmware version and device, shown at the bottom of the settings page
+- which protocol, and which instrument or site did not show you
+- whether [Checking that it works](#checking-that-it-works) got as far as
+  the counters going up
+- for anything about the settings page, the lines from its debug console
 
 ---
 
