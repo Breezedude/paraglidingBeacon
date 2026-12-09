@@ -1,5 +1,7 @@
 #include "proto/ads_l.h"
 
+#include <cstring>
+
 #include "proto/bits.h"
 #include "proto/xxtea.h"
 
@@ -204,6 +206,29 @@ void buildFrame(const State& s, uint8_t out[kFrameBytes]) {
   out[kFrameBytes - 3] = uint8_t(crc >> 16);
   out[kFrameBytes - 2] = uint8_t(crc >> 8);
   out[kFrameBytes - 1] = uint8_t(crc);
+}
+
+// ---------------------------------------------------------------------------
+uint8_t ldrCrc8(const uint8_t* data, std::size_t bytes) {
+  uint8_t crc = 0x71;
+  for (std::size_t i = 0; i < bytes; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = uint8_t((crc & 0x80) ? (crc << 1) ^ 0x07 : (crc << 1));
+    }
+  }
+  return crc;
+}
+
+void buildLdrPacket(const uint8_t frame[kFrameBytes], uint8_t out[kLdrPacketBytes]) {
+  static constexpr uint8_t kHeader[kLdrHeaderBytes] = {0x00, 0x00, 0x00, 0x00, 0x18, 0x71};
+  std::memcpy(out, kHeader, kLdrHeaderBytes);
+  std::memcpy(out + kLdrHeaderBytes, frame, kFrameBytes);
+  // Over the frame alone. The spec gives the routine without saying what it
+  // runs over; the header carries the starting value as its last byte, which
+  // only makes sense if the header itself is not part of the sum, and the
+  // reference implementation by one of the spec's authors does the same.
+  out[kLdrHeaderBytes + kFrameBytes] = ldrCrc8(frame, kFrameBytes);
 }
 
 // ---------------------------------------------------------------------------

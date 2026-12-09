@@ -190,6 +190,7 @@
     padding:.6rem .95rem;border-top:1px solid var(--line-soft)}
   details.card[open]>.row:first-of-type{border-top:0}
   .row .lb{min-width:0}
+  .row[hidden]{display:none}
   .row .lb b{display:block;font-weight:500}
   .row .lb small{display:block;color:var(--muted);font-size:.78rem;line-height:1.3;margin-top:.1rem}
   /* min-width:0 is required: an <input> reports its 20 character default as its
@@ -386,16 +387,20 @@
     <details class=card>
       <summary><span class=ico><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 19V5"/><path d="M7 10l5-5 5 5"/></svg></span><span data-i18n=transmit></span><span class=tally id=txTally></span></summary>
       <div class="row sw-row">
-        <div class=lb><b>FANET</b></div>
+        <div class=lb><b>FANET</b><small data-i18n=fanetHint></small></div>
         <div class=ctl><label><input id=fanet type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class="row sw-row">
-        <div class=lb><b>FLARM</b></div>
+        <div class=lb><b>FLARM</b><small data-i18n=flarmHint></small></div>
         <div class=ctl><label><input id=flarm type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class="row sw-row">
-        <div class=lb><b>ADS-L</b></div>
+        <div class=lb><b>ADS-L</b><small data-i18n=adslTxHint></small></div>
         <div class=ctl><label><input id=adsl type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
+      <div class="row sw-row" id=ldrRow hidden>
+        <div class=lb><b>ADS-L LDR</b><small data-i18n=ldrHint></small></div>
+        <div class=ctl><label><input id=ldr type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class="row sw-row">
         <div class=lb><b data-i18n=online></b><small data-i18n=onlineHint></small></div>
@@ -566,6 +571,10 @@ const TEXT = {
     ac0: 'Sonstiges', ac1: 'Gleitschirm', ac2: 'Drachen', ac3: 'Ballon',
     ac4: 'Segelflugzeug', ac5: 'Motorflugzeug', ac6: 'Hubschrauber', ac7: 'Drohne',
     transmit: 'Senden', online: 'Online-Sichtbarkeit',
+    fanetHint: 'andere Gleitschirme, Bodenstationen, Livetracking; mit Namen',
+    flarmHint: 'Segelflugzeuge, Hubschrauber, Motorflugzeuge',
+    adslTxHint: 'neuer europäischer Standard, noch wenige Empfänger',
+    ldrHint: 'dieselben Daten auf 869,5 MHz mit voller Leistung; experimentell',
     onlineHint: 'Deine Trackingdaten dürfen im Web angezeigt werden',
     lbt: 'Vor dem Senden lauschen', lbtHint: 'erlaubt mehr Sendezeit; aus: höchstens 1 %, FANET dann seltener',
     positionEvery: 'Position alle', txPower: 'Sendeleistung',
@@ -622,6 +631,10 @@ const TEXT = {
     ac0: 'Other', ac1: 'Paraglider', ac2: 'Hang glider', ac3: 'Balloon',
     ac4: 'Glider', ac5: 'Powered aircraft', ac6: 'Helicopter', ac7: 'Drone',
     transmit: 'Transmit', online: 'Online visibility',
+    fanetHint: 'other paragliders, ground stations, live tracking; with your name',
+    flarmHint: 'gliders, helicopters, powered aircraft',
+    adslTxHint: 'the new European standard, few receivers yet',
+    ldrHint: 'the same data on 869.5 MHz at full power; experimental',
     onlineHint: 'Your tracking data may be shown on the web',
     lbt: 'Listen before talk', lbtHint: 'allows more airtime; off: at most 1 %, FANET less often',
     positionEvery: 'Position every', txPower: 'Transmit power',
@@ -962,6 +975,8 @@ function onHello(m){
     $('footVer').textContent = 'Breezedude Beacon ' + m.fw + (m.board ? ' · ' + m.board : '');
   }
   renderLink();
+  // Only firmware that knows the channel is offered its switch.
+  $('ldrRow').hidden = !(m.caps || []).includes('ldr');
   if (m.v !== PROTOCOL) toast(t('versionMismatch'));
   send({ cmd: 'get' });
   if ($('dbgNmea').checked) listenNmea(true);
@@ -1087,7 +1102,11 @@ function showClock(m){
   const off = m.utc - Date.now() / 1000;
   dbg('·', 'UTC ' + new Date(m.utc * 1000).toISOString().slice(0, 19).replace('T', ' ') +
            ' (' + (off >= 0 ? '+' : '') + off.toFixed(1) + ' s), geoid ' + m.geo + ' m' +
-           (m.gHz ? ', GNSS ' + m.gHz + ' Hz' : ''));
+           (m.gHz ? ', GNSS ' + m.gHz + ' Hz' : '') +
+           (m.pps !== undefined
+             ? ', PPS ' + (['none', 'rejected', 'in use'][m.pps] || m.pps) +
+               (m.lag !== undefined ? ' (report +' + m.lag + ' ms)' : '')
+             : ''));
 }
 
 function showStatus(m){
@@ -1128,12 +1147,13 @@ function showStatus(m){
   // Transmit and receive on separate rows, so which is which needs no reading.
   $('txChips').innerHTML = chip('FANET', !!cfgNow.fanet, m.tx) +
                            chip('FLARM', !!cfgNow.flarm, m.txF) +
-                           chip('ADS-L', !!cfgNow.adsl,  m.txA);
+                           chip('ADS-L', !!cfgNow.adsl,  m.txA) +
+                           (cfgNow.ldr ? chip('ADS-L LDR', true, m.txL) : '');
   $('rxChips').innerHTML = cfgNow.rxOn
     ? chip(PROTO[cfgNow.rxProto || 0], true, rxSeen.size)
     : '<span class=chip><span class=dot></span>' + t('off') + '</span>';
 
-  const active = ['fanet','flarm','adsl'].filter(k => cfgNow[k]).length;
+  const active = ['fanet','flarm','adsl','ldr'].filter(k => cfgNow[k]).length;
   $('txTally').textContent = active ? t('nActive', active) : t('off');
 }
 redraw.push(() => { if (lastStatus) showStatus(lastStatus); });
@@ -1270,7 +1290,7 @@ setInterval(() => {
 }, 5000);
 
 // ---- form ------------------------------------------------------------------
-const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto'];
+const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','ldr','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto'];
 const HEXF  = { vendor: 2, devId: 4, fVendor: 2, fDevId: 4, adslAddr: 6 };
 
 const hex   = (v, d) => '0x' + Number(v || 0).toString(16).toUpperCase().padStart(d, '0');

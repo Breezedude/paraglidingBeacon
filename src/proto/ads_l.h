@@ -23,6 +23,11 @@ inline constexpr std::size_t kPayloadBytes = 20;
 inline constexpr std::size_t kCrcBytes     = 3;
 inline constexpr std::size_t kFrameBytes   = 1 + kPayloadBytes + kCrcBytes;
 
+// The O-band low data rate channel wraps the same frame differently (spec
+// D.1.2): a fixed header in front, a CRC-8 behind.
+inline constexpr std::size_t kLdrHeaderBytes = 6;
+inline constexpr std::size_t kLdrPacketBytes = kLdrHeaderBytes + kFrameBytes + 1;
+
 // Aircraft categories, spec G.1.3.
 enum class Aircraft : uint8_t {
   None = 0, LightFixedWing, SmallToHeavyFixedWing, Rotorcraft, Glider,
@@ -81,6 +86,16 @@ void buildFrame(const State& s, uint8_t out[kFrameBytes]);
 
 // Builds the plaintext 20 byte body before scrambling. Exposed for testing.
 void buildBody(const State& s, uint8_t out[kPayloadBytes]);
+
+// The data link packet of the O-band LDR channel for a finished frame: the
+// fixed header 00 00 00 00 18 71, the frame unchanged, and a CRC-8 over the
+// frame. The header is what the channel's older receivers expect in front of
+// every packet; read against the format it comes from, it is four address
+// bytes, the length of the frame, and the value the CRC-8 starts from.
+void buildLdrPacket(const uint8_t frame[kFrameBytes], uint8_t out[kLdrPacketBytes]);
+
+// The CRC-8 of the LDR channel: polynomial 0x07, starting value 0x71.
+uint8_t ldrCrc8(const uint8_t* data, std::size_t bytes);
 
 // The three CRC bytes to append to `bytes` payload bytes (MSB first).
 uint32_t crcAppend(const uint8_t* data, std::size_t bytes);

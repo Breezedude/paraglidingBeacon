@@ -9,6 +9,7 @@
 // ===========================================================================
 
 #include <algorithm>
+#include <cstdarg>
 #include <Arduino.h>
 #include <SPI.h>
 #include <TinyGPSPlus.h>
@@ -64,6 +65,7 @@ timing::SecondClock utcClock;
 timing::SlotTimer   fanetSlot;
 timing::SlotTimer   flarmSlot;
 timing::SlotTimer   adslSlot;
+timing::SlotTimer   ldrSlot;
 
 // ADS-L alternates between its two channels from one frame to the next.
 bool adslUpperChannel = false;
@@ -71,6 +73,69 @@ bool adslUpperChannel = false;
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
 uint32_t lastIdleAdslMs  = 0;
+uint32_t lastIdleLdrMs   = 0;
+
+// The pulse-per-second line of the GNSS receiver, where the board has one.
+// The interrupt only notes when the edge came; the main loop hands it to the
+// clock, which decides whether it is to be believed (slot_clock.h).
+volatile uint32_t ppsEdgeMs    = 0;
+volatile uint32_t ppsEdgeCount = 0;
+uint32_t          ppsEdgesSeen = 0;
+bool              ppsAttached  = false;
+
+void onPpsEdge() {
+  ppsEdgeMs = millis();
+  ppsEdgeCount = ppsEdgeCount + 1;
+}
+
+// ---------------------------------------------------------------------------
+//  Diagnostic output on the USB serial port
+// ---------------------------------------------------------------------------
+//  Only while a terminal has the port open, and never waiting for it: a line
+//  that does not fit into the port's buffer is dropped, so a terminal that
+//  stops reading cannot hold up the transmit timing. Every line starts with
+//  the millisecond counter at the moment it was written. See DEVELOPMENT.md
+//  for the lines.
+bool debugOpen() { return Serial.dtr() != 0; }
+
+void debugLine(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void debugLine(const char *fmt, ...) {
+  if (!debugOpen()) return;
+  char buf[200];
+  int n = snprintf(buf, sizeof(buf), "%lu ", (unsigned long)millis());
+  va_list args;
+  va_start(args, fmt);
+  const int body = vsnprintf(buf + n, sizeof(buf) - size_t(n) - 2, fmt, args);
+  va_end(args);
+  if (body < 0) return;
+  n += body;
+  if (n > int(sizeof(buf)) - 3) n = int(sizeof(buf)) - 3;
+  buf[n++] = '\r';
+  buf[n++] = '\n';
+  if (Serial.availableForWrite() < n) return;
+  Serial.write(buf, size_t(n));
+  Serial.flush();
+}
+
+const char *resultName(Radio::Result r) {
+  switch (r) {
+    case Radio::Result::Sent:     return "sent";
+    case Radio::Result::NoBudget: return "nobudget";
+    case Radio::Result::Busy:     return "busy";
+    default:                      return "FAILED";
+  }
+}
+
+// One line per transmission attempt: where in the second it started by this
+// device's own clock, how long the radio was occupied, and what came of it.
+void debugTx(const char *what, Radio::Result r, uint32_t startMs) {
+  if (!debugOpen()) return;
+  debugLine("tx %s %s at %lu took %lu radio %d setup %lu listen %lu air %lu", what,
+            resultName(r), (unsigned long)utcClock.msIntoSecond(startMs),
+            (unsigned long)(millis() - startMs), radio.lastStatus(),
+            (unsigned long)radio.lastSetupUs(), (unsigned long)radio.lastListenUs(),
+            (unsigned long)radio.lastTxUs());
+}
 
 bool shuttingDown = false;
 bool wakeConfirmed = false;
@@ -93,6 +158,22 @@ bool forceAir = false;
 
 // What is transmitted, as opposed to what the detector found.
 bool sendAsAirborne() { return forceAir || flightState.airborne(); }
+
+// Keys on the USB serial port that change what the device does, for testing
+// on the bench: see debugCommands(). Not in a release build, where whatever
+// arrives on that port is thrown away unread: anything may be plugged into a
+// USB socket, and a stray character must not be able to make a beacon report
+// a flight or invent traffic. Built in with -DBENCH_KEYS=1, which is what the
+// environment t1000e-bench in platformio.ini does.
+#ifndef BENCH_KEYS
+#define BENCH_KEYS 0
+#endif
+
+#if BENCH_KEYS
+// The FLARM format for this session, in place of the configured one. -1
+// leaves the configuration in charge.
+int8_t flarmFormatOverride = -1;
+#endif
 
 // A fix older than this is stale. The receiver reports once a second, so this
 // tolerates a few missed messages before the fix counts as lost.
@@ -646,8 +727,30 @@ const char *const kGnssSetup[] = {
 };
 constexpr uint8_t kGnssSetupCount = sizeof(kGnssSetup) / sizeof(kGnssSetup[0]);
 
+// For a board with a pulse-per-second line: a pulse of 100 ms while the
+// receiver has a 3D fix, which is when its edge is aligned to UTC. Sent on
+// every start, like the rest, so that the line does not depend on what the
+// module was delivered with. The command is from the protocol specification
+// of Quectel's modules on the same chip; not tried on a device.
+const char *const kGnssPpsSetup = "$PAIR752,2,100";
+
 constexpr uint8_t  kGnssLockRepeats  = 25;
 constexpr uint32_t kGnssCommandGapMs = 40;
+
+// The receiver answers every command with $PAIR001,<command>,<result>. A
+// setting only counts once that answer is in: sent blind, the whole list was
+// seen to go unheard on some starts, leaving the receiver at one fix a second
+// with its default sentences. A command without an answer is sent again.
+constexpr uint32_t kGnssAckWaitMs     = 300;
+constexpr uint8_t  kGnssSetupTries    = 10;
+constexpr int8_t   kGnssNoAnswer      = -1;
+constexpr int      kGnssAckProcessing = 1;   // result 1: wait for the next one
+
+int8_t  gnssSetupResult[kGnssSetupCount + 1];   // 0 is success, see the banner
+uint8_t gnssSetupSent[kGnssSetupCount + 1];     // how often each was sent
+uint8_t gnssSetupTried  = 0;                    // times the current one was sent
+int     gnssAckCommand  = -1;                   // the last answer seen
+int     gnssAckResult   = -1;
 
 // Bringing the receiver up takes about two seconds of mostly waiting, so it
 // is stepped from the main loop instead of holding up the start.
@@ -657,6 +760,29 @@ GnssPhase gnssPhase   = GnssPhase::Off;
 uint32_t  gnssPhaseMs = 0;
 uint8_t   gnssStep    = 0;
 bool      gnssUartUp  = false;
+
+// What became of each setting: its command number and the receiver's result,
+// 0 for done and -1 for no answer at all, and after an x how often it had to
+// be sent when once was not enough.
+void formatGnssSetup(char *out, size_t cap) {
+  size_t n = 0;
+  out[0] = '\0';
+  const uint8_t steps = kGnssSetupCount + (board().gnssPps != kNoPin ? 1 : 0);
+  for (uint8_t i = 0; i < steps && n + 14 < cap; ++i) {
+    const char *command = i < kGnssSetupCount ? kGnssSetup[i] : kGnssPpsSetup;
+    n += size_t(snprintf(out + n, cap - n, "%s%03d:%d", i ? " " : "", atoi(command + 5),
+                         gnssSetupResult[i]));
+    if (gnssSetupSent[i] > 1 && n + 5 < cap) {
+      n += size_t(snprintf(out + n, cap - n, "x%u", gnssSetupSent[i]));
+    }
+  }
+}
+
+void debugGnssSetup() {
+  char text[120];
+  formatGnssSetup(text, sizeof(text));
+  debugLine("gnss setup %s", text);
+}
 
 void gnssEnter(GnssPhase phase) {
   gnssPhase   = phase;
@@ -675,6 +801,16 @@ void gnssStart() {
   Serial1.setPins(PIN_GNSS_MCU_RX, PIN_GNSS_MCU_TX);
   Serial1.begin(GNSS_BAUD);
   gnssUartUp = true;
+  for (int8_t &r : gnssSetupResult) r = kGnssNoAnswer;
+  for (uint8_t &n : gnssSetupSent) n = 0;
+  gnssSetupTried = 0;
+
+  // The pulse line is driven by the receiver while that has a fix and is
+  // nothing in particular otherwise, hence the pull-down.
+  if (board().gnssPps != kNoPin && !ppsAttached) {
+    pinMode(board().gnssPps, INPUT_PULLDOWN);
+    ppsAttached = attachInterrupt(board().gnssPps, onPpsEdge, RISING) != 0;
+  }
 
   driveOutput(board().gnssEnable, HIGH);
   gnssEnter(GnssPhase::PowerUp);
@@ -707,12 +843,31 @@ void gnssTick() {
       if (++gnssStep >= kGnssLockRepeats) gnssEnter(GnssPhase::Setup);
       break;
 
-    case GnssPhase::Setup:
-      if (elapsed < 2 * kGnssCommandGapMs) break;
-      gnssSend(kGnssSetup[gnssStep]);
+    case GnssPhase::Setup: {
+      const uint8_t steps = kGnssSetupCount + (board().gnssPps != kNoPin ? 1 : 0);
+      const char *command = gnssStep < kGnssSetupCount ? kGnssSetup[gnssStep] : kGnssPpsSetup;
+      const int   id      = atoi(command + 5);          // "$PAIR050,250" -> 50
+
+      const bool answered = gnssSetupTried && gnssAckCommand == id &&
+                            gnssAckResult != kGnssAckProcessing;
+      const bool givenUp  = gnssSetupTried >= kGnssSetupTries && elapsed >= kGnssAckWaitMs;
+      if (answered || givenUp) {
+        if (answered) gnssSetupResult[gnssStep] = int8_t(gnssAckResult);
+        gnssSetupSent[gnssStep] = gnssSetupTried;
+        gnssSetupTried = 0;
+        if (++gnssStep >= steps) {
+          gnssEnter(GnssPhase::Running);
+          debugGnssSetup();
+        }
+        break;
+      }
+      if (gnssSetupTried && elapsed < kGnssAckWaitMs) break;
+      gnssAckCommand = -1;
+      gnssSend(command);
+      ++gnssSetupTried;
       gnssPhaseMs = millis();
-      if (++gnssStep >= kGnssSetupCount) gnssEnter(GnssPhase::Running);
       break;
+    }
 
     default:
       break;
@@ -764,6 +919,10 @@ void gnssStop(bool keepBackup) {
   if (gnssUartUp) gnssUartStop();
   gnssUartUp = false;
   gnssPhase  = GnssPhase::Off;
+  if (ppsAttached) {
+    detachInterrupt(board().gnssPps);
+    ppsAttached = false;
+  }
 
   holdWithPull(board().gnssEnable, false);
   holdWithPull(board().gnssReset, false);
@@ -797,7 +956,21 @@ bool idleTrackingDue(uint32_t lastMs) {
   return millis() - lastMs >= kIdleTrackingMs;
 }
 
+// Passes on edges of the pulse line that came in since the last pass. An edge
+// arriving between the two reads is picked up by the next pass instead.
+void pollPps() {
+  const uint32_t count = ppsEdgeCount;
+  if (count == ppsEdgesSeen) return;
+  const uint32_t edgeMs = ppsEdgeMs;
+  if (ppsEdgeCount != count) return;
+  // More than one edge since the last pass is not a pulse a second apart; the
+  // clock is told about the last one and finds the interval wrong by itself.
+  ppsEdgesSeen = count;
+  utcClock.onPulse(edgeMs);
+}
+
 void pollGnss() {
+  pollPps();
   uint16_t budget = 512;
   while (Serial1.available() && budget--) {
     const char c = char(Serial1.read());
@@ -823,13 +996,33 @@ void pollGnss() {
           }
         }
       }
+      // $PAIR001,<command>,<result>: the answer to a command, see gnssTick().
+      if (nmeaLen > 10 && !memcmp(nmeaLine, "$PAIR001,", 9)) {
+        nmeaLine[nmeaLen] = '\0';
+        int command = -1, result = -1;
+        if (sscanf(nmeaLine + 9, "%d,%d", &command, &result) == 2) {
+          gnssAckCommand = command;
+          gnssAckResult  = result;
+        }
+      }
       const bool gga = nmeaLen > 6 && !memcmp(nmeaLine + 3, "GGA", 3);
       const bool rmc = nmeaLen > 6 && !memcmp(nmeaLine + 3, "RMC", 3);
       const int  cs  = (gga || rmc) ? nmea::fixCentiseconds(nmeaLine, nmeaLen) : -1;
       const bool fullSecond = cs <= 0;
+      // Before the receiver knows the time its fixes are not on the quarter
+      // seconds (.012, .262, ...), and none of them is on the full second.
+      const bool firstOfSecond = cs < 25;
       // The position sentence leads each report, which makes its arrival the
       // best available mark for where the UTC second started. Only the report
       // on the full second marks it; the three in between would not.
+      if ((gga || rmc) && debugOpen()) {
+        // The fix time as the receiver states it. The counter in front of the
+        // line is when the sentence was complete: the difference to true UTC
+        // is the latency the slot timing has to assume.
+        int field = 0;
+        while (field < 12 && 7 + field < nmeaLen && nmeaLine[7 + field] != ',') ++field;
+        debugLine("%s %.*s", gga ? "gga" : "rmc", field, nmeaLine + 7);
+      }
       if (gga) {
         lastFixMs = millis();
         if (!fullSecond) lastSubSecondFixMs = lastFixMs;
@@ -839,7 +1032,7 @@ void pollGnss() {
       // Only the sentences cockpit applications need, once a second. The full
       // GNSS stream exceeds what the BLE link can carry and would starve the
       // responses.
-      if ((gga || rmc) && fullSecond) bleWriteNmea(nmeaLine, nmeaLen);
+      if ((gga || rmc) && firstOfSecond) bleWriteNmea(nmeaLine, nmeaLen);
       nmeaLen = 0;
     } else if (nmeaLen >= sizeof(nmeaLine) - 3) {
       nmeaLen = 0;
@@ -952,7 +1145,9 @@ void sendFanet() {
                                     proto::fanet::Ground::Walking, cfg.online, frame);
   }
 
+  const uint32_t txStartMs = millis();
   const Radio::Result r = radio.sendFanet(frame, len);
+  debugTx("fanet", r, txStartMs);
   if (r == Radio::Result::Busy) {
     fanetSlot.defer(utcClock, timing::kFanetWindow, millis(), radio.retryDelayMs());
     return;
@@ -1035,9 +1230,14 @@ void sendFlarm() {
                              gps.time.hour(), gps.time.minute(), gps.time.second());
 
   // Alternating keeps receivers that only understand the older format served.
+#if BENCH_KEYS
+  const uint8_t wanted = flarmFormatOverride >= 0 ? uint8_t(flarmFormatOverride) : cfg.flarmProto;
+#else
+  const uint8_t wanted = cfg.flarmProto;
+#endif
   proto::flarm::Format fmt;
-  if      (cfg.flarmProto == 6) fmt = proto::flarm::Format::V6;
-  else if (cfg.flarmProto == 7) fmt = proto::flarm::Format::V7;
+  if      (wanted == 6) fmt = proto::flarm::Format::V6;
+  else if (wanted == 7) fmt = proto::flarm::Format::V7;
   else fmt = (radio.flarmCount() & 1) ? proto::flarm::Format::V7
                                       : proto::flarm::Format::V6;
   lastFrameWasV7 = (fmt == proto::flarm::Format::V7);
@@ -1045,7 +1245,9 @@ void sendFlarm() {
   uint8_t frame[proto::flarm::kFrameBytes];
   proto::flarm::buildFrame(s, fmt, frame);
 
+  const uint32_t txStartMs = millis();
   const Radio::Result r = radio.sendFlarm(frame, sizeof(frame));
+  debugTx(lastFrameWasV7 ? "flarm7" : "flarm6", r, txStartMs);
   if (r == Radio::Result::Busy &&
       flarmSlot.defer(utcClock, timing::kFlarmWindow, millis(), radio.retryDelayMs())) return;
 
@@ -1075,7 +1277,7 @@ uint8_t adslTimestamp(uint32_t utcSeconds, int centiseconds) {
 }
 
 // A position may go out in ADS-L for this long after its fix (spec G.1.16).
-// The sentence arrives some 90 ms after the fix, see slot_clock.h.
+// The sentence arrives some 45 ms after the fix, see slot_clock.h.
 constexpr uint32_t kAdslMaxAgeMs = 500;
 
 bool adslFixFresh() {
@@ -1086,22 +1288,9 @@ bool adslFixFresh() {
   return millis() - lastFixMs + timing::kSentenceLatencyMs <= kAdslMaxAgeMs;
 }
 
-void sendAdsl() {
-  if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
-  if (!gps.date.isValid() || !gps.time.isValid()) return;
-
-  // The two channels take turns, and each belongs to a different slot: the
-  // upper one to the first, the lower one to the second, which is the reverse
-  // of FLARM and what receivers that hop between them expect.
-  const timing::Window& window = adslUpperChannel ? timing::kAdslUpperWindow
-                                                  : timing::kAdslLowerWindow;
-  if (!adslSlot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
-
-  // Full cadence while flying and moving; on the ground once every ten seconds,
-  // which the spec asks for (G.1.16) whether the pilot walks or not.
-  if ((!motionActive() || !sendAsAirborne()) && !idleTrackingDue(lastIdleAdslMs)) return;
-  if (!adslFixFresh()) return;
-
+// The traffic frame for the position as it is now. The same 24 bytes go out
+// on every ADS-L channel.
+void buildAdslFrame(uint8_t frame[proto::ads_l::kFrameBytes]) {
   const gnss::Position& fix = gnssFilter.position();
 
   proto::ads_l::State s;
@@ -1125,16 +1314,66 @@ void sendAdsl() {
   }
   s.flightState = sendAsAirborne() ? 2 : 1;   // spec G.1.2
 
-  uint8_t frame[proto::ads_l::kFrameBytes];
   proto::ads_l::buildFrame(s, frame);
+}
+
+// Full cadence while flying and moving; on the ground once every ten seconds,
+// which the spec asks for (G.1.16) whether the pilot walks or not.
+bool adslDue(uint32_t lastIdleMs) {
+  if ((!motionActive() || !sendAsAirborne()) && !idleTrackingDue(lastIdleMs)) return false;
+  return adslFixFresh();
+}
+
+void sendAdsl() {
+  if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
+  if (!gps.date.isValid() || !gps.time.isValid()) return;
+
+  // The two channels take turns, and each belongs to a different slot: the
+  // upper one to the first, the lower one to the second, which is the reverse
+  // of FLARM and what receivers that hop between them expect. A clock that
+  // runs from the pulse line can use more of the second slot.
+  const uint32_t now = millis();
+  const timing::Window& window =
+      adslUpperChannel         ? timing::kAdslUpperWindow
+      : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
+                               : timing::kAdslLowerWindow;
+  if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
+  if (!adslDue(lastIdleAdslMs)) return;
+
+  uint8_t frame[proto::ads_l::kFrameBytes];
+  buildAdslFrame(frame);
 
   const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
+  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
   if (r == Radio::Result::Busy &&
       adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleAdslMs = millis();
   if (r == Radio::Result::Sent) flashTx();
   adslUpperChannel = !adslUpperChannel;
+}
+
+// The same frame on the low data rate channel in the O-band. Independent of
+// the two channels above: either can be switched on without the other.
+void sendAdslLdr() {
+  if (!cfg.adslLdrOn || !radio.ready() || !haveFix()) return;
+  if (!gps.date.isValid() || !gps.time.isValid()) return;
+
+  if (!ldrSlot.due(utcClock, timing::kAdslLdrWindow, millis(),
+                   uint32_t(random(0x7FFFFFFF)))) return;
+  if (!adslDue(lastIdleLdrMs)) return;
+
+  uint8_t frame[proto::ads_l::kFrameBytes];
+  buildAdslFrame(frame);
+
+  const uint32_t txStartMs = millis();
+  const Radio::Result r = radio.sendAdslLdr(frame, sizeof(frame));
+  debugTx("adsl-ldr", r, txStartMs);
+  if (r == Radio::Result::Busy &&
+      ldrSlot.defer(utcClock, timing::kAdslLdrWindow, millis(), radio.retryDelayMs())) return;
+
+  lastIdleLdrMs = millis();
+  if (r == Radio::Result::Sent) flashTx();
 }
 
 // ---------------------------------------------------------------------------
@@ -1495,7 +1734,9 @@ nmea::Own ownPosition() {
     own.latitude  = fix.latitude;
     own.longitude = fix.longitude;
     own.altitude  = fix.altitude;
-    own.airborne  = fix.groundSpeed > 2.0f;
+    // The same answer every transmitted frame gives, not a guess from the
+    // speed: soaring into wind is flying without ground speed.
+    own.airborne  = sendAsAirborne();
   }
   return own;
 }
@@ -1566,6 +1807,8 @@ void continueReplay() {
   }
 }
 
+void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi);
+
 void pollRadio() {
   const Radio::Mode wanted = wantedRxMode();
   if (radio.listening() != wanted) {
@@ -1580,9 +1823,14 @@ void pollRadio() {
   uint8_t frame[64];
   const size_t len = radio.poll(frame, sizeof(frame));
   if (len == 0) return;
+  handleRxFrame(wanted, frame, len, radio.lastRssi());
+}
+
+// A frame as the radio delivers it for the protocol it was listening for.
+void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi) {
   ++rxFrameCount;
 
-  switch (wanted) {
+  switch (mode) {
     case Radio::Mode::Flarm: {
       if (len < proto::flarm::kFrameBytes) return;
       proto::flarm::Reference ref;
@@ -1596,7 +1844,7 @@ void pollRadio() {
       Traffic t;
       if (proto::flarm::decodeFrame(frame, ref, t)) {
         t.altitude -= geoidM;
-        t.rssi = radio.lastRssi();
+        t.rssi = rssi;
         reportTraffic(t);
       }
       break;
@@ -1606,10 +1854,10 @@ void pollRadio() {
       Report r;
       if (!proto::fanet::decodeFrame(frame, len, r)) return;
       if (r.kind == ReportKind::Traffic) {
-        r.traffic.rssi = radio.lastRssi();
+        r.traffic.rssi = rssi;
         reportTraffic(r.traffic);
       } else if (r.kind == ReportKind::Weather) {
-        r.weather.rssi = radio.lastRssi();
+        r.weather.rssi = rssi;
         reportWeather(r.weather);
       } else if (r.kind == ReportKind::Name) {
         rxCache.note(millis(), r.name);
@@ -1642,7 +1890,7 @@ void pollRadio() {
       t.aircraft    = adslToNmeaAircraft(d.aircraft);
       t.hasPosition = true;
       t.hasVelocity = d.speedValid;
-      t.rssi        = radio.lastRssi();
+      t.rssi        = rssi;
       reportTraffic(t);
       break;
     }
@@ -1659,7 +1907,7 @@ void sendRxStatus() {
   if (millis() - lastStatusSentenceMs < 1000) return;
   lastStatusSentenceMs = millis();
 
-  const bool transmitting = cfg.fanetOn || cfg.flarmOn || cfg.adslOn;
+  const bool transmitting = cfg.fanetOn || cfg.flarmOn || cfg.adslOn || cfg.adslLdrOn;
   char line[96];
   emitSentence(line, nmea::buildStatus(line, sizeof(line), trackedCount(),
                                        transmitting, ownPosition()));
@@ -1729,6 +1977,7 @@ void fillStatus(LiveStatus& st) {
   st.fanetTx    = radio.fanetCount();
   st.flarmTx    = radio.flarmCount();
   st.adslTx     = radio.adslCount();
+  st.ldrTx      = radio.ldrCount();
   st.txSkipped  = radio.skippedCount();
   st.txBusy     = radio.busyCount();
   st.flarmState = radio.lastStatus();
@@ -1740,6 +1989,9 @@ void fillStatus(LiveStatus& st) {
   st.utc        = gnssUnixTime();
   st.gnssHz     = (lastSubSecondFixMs && millis() - lastSubSecondFixMs < 5000) ? 4 : 1;
   st.geoidM     = geoidM;
+  st.hasPps     = board().gnssPps != kNoPin;
+  st.ppsState   = uint8_t(utcClock.pulseState(millis()));
+  st.reportLagMs = utcClock.reportLagMs();
   st.board      = board().name;
   st.baro       = varioSensors.hasBaro();
   st.imu        = varioSensors.hasImu();
@@ -1774,6 +2026,172 @@ void onConfigChanged() {
 }
 void onBeepRequest(uint8_t volume) { beepAt(1400, 180, volume); }
 void onForceAir(bool on) { forceAir = on; }
+
+// What the device is, for whoever opens the serial port. Printed at start, and
+// again whenever a terminal opens the port, since nobody is listening yet at
+// start.
+void printBanner() {
+  const uint8_t *reply = boardRadioReply();
+  const bool motionOk = motionSensing();
+  Serial.printf("\r\n=== Breezedude Beacon %s ===\r\n", FW_VERSION);
+  Serial.printf("Board    : %s (radio reply %02X %02X %02X %02X %02X)\r\n", board().name,
+                reply[0], reply[1], reply[2], reply[3], reply[4]);
+  Serial.printf("Flash    : %lu bytes\r\n", (unsigned long)boardFlashBytes());
+  Serial.printf("Sensors  : accel %s, baro %s, imu %s, mag %s\r\n", accel.ok() ? "yes" : "no",
+                varioSensors.hasBaro() ? "yes" : "no", varioSensors.hasImu() ? "yes" : "no",
+                varioSensors.hasMag() ? "yes" : "no");
+  Serial.printf("BLE name : BreezedudeBeacon-%04X\r\n", cfg.deviceId);
+  Serial.printf("Radio    : %s (status %d)\r\n",
+                radio.ready() ? "ok" : "FAILED", radio.lastStatus());
+  Serial.printf("Motion   : %s, auto-off %s, cutoff %u mV\r\n",
+                motionOk ? "ok" : "NOT FOUND (motion auto-off disabled)",
+                (cfg.autoOffMin && motionOk) ? "on" : "off", cfg.lowVoltMv);
+  Serial.printf("Transmit : fanet %d, flarm %d, adsl %d, ldr %d, lbt %d, power %d dBm\r\n",
+                cfg.fanetOn, cfg.flarmOn, cfg.adslOn, cfg.adslLdrOn, cfg.lbt, cfg.txPower);
+  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : cfg.rxProto == 1 ? "fanet"
+                                    : cfg.rxProto == 2 ? "adsl" : "flarm");
+  char setup[120];
+  formatGnssSetup(setup, sizeof(setup));
+  Serial.printf("GNSS     : %s, setup %s\r\n",
+                gnssPhase == GnssPhase::Running ? "running" : "starting", setup);
+#if BENCH_KEYS
+  Serial.printf("Bench    : keys enabled (? lists them), NOT A RELEASE BUILD\r\n");
+#endif
+}
+
+// Once a second while a terminal is listening.
+void debugStatus() {
+  static bool wasOpen = false;
+  const bool open = debugOpen();
+  if (open && !wasOpen) printBanner();
+  wasOpen = open;
+  if (!open) return;
+
+  const uint32_t now = millis();
+  const gnss::Position& fix = gnssFilter.position();
+  debugLine("st fix %d sat %u/%u hdop %.1f ghz %u sync %d pps %u air %d moving %d bat %.2f "
+            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu",
+            haveFix(), gps.satellites.isValid() ? unsigned(gps.satellites.value()) : 0U,
+            unsigned(satsInView()), gps.hdop.isValid() ? gps.hdop.hdop() : 0.0,
+            (lastSubSecondFixMs && now - lastSubSecondFixMs < 5000) ? 4U : 1U,
+            utcClock.synced(now), unsigned(utcClock.pulseState(now)), sendAsAirborne(),
+            motionActive(), double(batteryVolts),
+            double(fix.altitude), double(fix.groundSpeed), double(fix.climbRate),
+            (unsigned long)radio.fanetCount(), (unsigned long)radio.flarmCount(),
+            (unsigned long)radio.adslCount(), (unsigned long)radio.ldrCount(),
+            (unsigned long)radio.skippedCount(), (unsigned long)radio.busyCount());
+}
+
+#if BENCH_KEYS
+// Test traffic for the receive path, from the USB port: one aircraft for each
+// protocol and format, placed around our own position, and a weather station.
+// The frames are built by the encoders and go through the code a received
+// frame goes through, so what a navigation app is sent for them can be
+// checked without a second transmitter. Whatever the receive setting is.
+void injectTestFrames() {
+  if (!haveFix() || gnssUnixTime() == 0) {
+    debugLine("test frames need a fix");
+    return;
+  }
+  const gnss::Position& own = gnssFilter.position();
+  const double north = 1.0 / 111320.0;                               // degrees per metre
+  const double east  = north / cos(own.latitude * 3.14159265358979 / 180.0);
+
+  {
+    // FANET: 500 m north, 300 m west, 120 m above; eastwards at 36 km/h,
+    // climbing 1.5 m/s. Then its name, and a weather station.
+    const proto::fanet::Identity id{0x11, 0x0001};
+    proto::fanet::State s;
+    s.latitude    = own.latitude + 500.0 * north;
+    s.longitude   = own.longitude - 300.0 * east;
+    s.altitude    = own.altitude + 120.0f;
+    s.groundSpeed = 36.0f;
+    s.climbRate   = 1.5f;
+    s.track       = 90.0f;
+    uint8_t tracking[proto::fanet::kTrackingBytes];
+    handleRxFrame(Radio::Mode::Fanet, tracking, proto::fanet::buildTracking(id, s, tracking), -70);
+    uint8_t name[proto::fanet::kNameMaxBytes];
+    handleRxFrame(Radio::Mode::Fanet, name, proto::fanet::buildName(id, "Test Pilot", name), -70);
+    static const uint8_t weather[] = {0x04, 0xBD, 0x0B, 0x08, 0x7A, 0x2B, 0x2C, 0x43, 0x9A, 0x1D,
+                                      0x0B, 0x2A, 0x40, 0x32, 0x50, 0x7D, 0x86, 0x1C, 0x0F};
+    handleRxFrame(Radio::Mode::Fanet, weather, sizeof(weather), -80);
+  }
+
+  for (int i = 0; i < 2; ++i) {
+    // FLARM, once in each format: 1000 and 1500 m south, 200 m east, 50 m
+    // below; northwards at 25 m/s, sinking 2 m/s. A glider.
+    proto::flarm::State s;
+    s.latitude    = own.latitude - (1000.0 + 500.0 * i) * north;
+    s.longitude   = own.longitude + 200.0 * east;
+    s.altitude    = own.altitude + geoidM - 50.0f;
+    s.groundSpeed = 25.0f;
+    s.climbRate   = -2.0f;
+    s.track       = 0.0f;
+    s.utcSeconds  = gnssUnixTime();
+    s.address     = 0xDD0002u + uint32_t(i);
+    s.airborne    = true;
+    s.aircraft    = proto::flarm::Aircraft::Glider;
+    uint8_t frame[proto::flarm::kFrameBytes];
+    proto::flarm::buildFrame(s, i ? proto::flarm::Format::V6 : proto::flarm::Format::V7, frame);
+    handleRxFrame(Radio::Mode::Flarm, frame, sizeof(frame), -85);
+  }
+
+  {
+    // ADS-L: 2000 m east, 300 m above; westwards at 40 m/s, level. A light
+    // aircraft with an ICAO address.
+    proto::ads_l::State s;
+    s.latitude     = own.latitude;
+    s.longitude    = own.longitude + 2000.0 * east;
+    s.altitude     = own.altitude + geoidM + 300.0f;
+    s.groundSpeed  = 40.0f;
+    s.climbRate    = 0.0f;
+    s.track        = 270.0f;
+    s.addressTable = 5;
+    s.address      = 0x3F0004u;
+    s.aircraft     = uint8_t(proto::ads_l::Aircraft::LightFixedWing);
+    s.flightState  = 2;
+    uint8_t body[proto::ads_l::kFrameBytes];
+    proto::ads_l::buildFrame(s, body);
+    uint8_t air[2 * proto::ads_l::kFrameBytes];
+    proto::manchesterEncode(body, sizeof(body), air);
+    handleRxFrame(Radio::Mode::Adsl, air, sizeof(air), -90);
+  }
+  debugLine("test frames: fanet 110001, flarm DD0002 DD0003, ads-l 3F0004, weather BD080B");
+}
+
+// Single keys from the terminal, for testing on the bench.
+void debugCommands() {
+  while (Serial.available() > 0) {
+    switch (Serial.read()) {
+      case 'a':
+        forceAir = !forceAir;
+        debugLine("force air %d", forceAir);
+        break;
+      case 'f':
+        // configured -> V6 -> V7 -> alternating -> configured
+        flarmFormatOverride = flarmFormatOverride < 0 ? 6 : flarmFormatOverride == 6 ? 7
+                              : flarmFormatOverride == 7 ? 0 : -1;
+        debugLine("flarm format %d (-1 as configured: %u, 0 alternating)", flarmFormatOverride,
+                  cfg.flarmProto);
+        break;
+      case 't':
+        injectTestFrames();
+        break;
+      case '?':
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic");
+        break;
+      default:
+        break;
+    }
+  }
+}
+#else
+// A release build takes nothing from the port. It is read all the same, so
+// that a host that keeps sending does not sit on a full buffer.
+void debugCommands() {
+  while (Serial.available() > 0) (void)Serial.read();
+}
+#endif
 
 }  // namespace
 
@@ -1863,20 +2281,9 @@ void setup() {
   }
   digitalWrite(board().ledGreen, LOW);
 
-  Serial.printf("\r\n=== Breezedude Beacon %s ===\r\n", FW_VERSION);
-  const uint8_t *reply = boardRadioReply();
-  Serial.printf("Board    : %s (radio reply %02X %02X %02X %02X %02X)\r\n", board().name,
-                reply[0], reply[1], reply[2], reply[3], reply[4]);
-  Serial.printf("Flash    : %lu bytes\r\n", (unsigned long)boardFlashBytes());
-  Serial.printf("Sensors  : accel %s, baro %s, imu %s, mag %s\r\n", accelOk ? "yes" : "no",
-                varioSensors.hasBaro() ? "yes" : "no", varioSensors.hasImu() ? "yes" : "no",
-                varioSensors.hasMag() ? "yes" : "no");
-  Serial.printf("BLE name : %s\r\n", name);
-  Serial.printf("Radio    : %s (status %d)\r\n",
-                radioOk ? "ok" : "FAILED", radio.lastStatus());
-  Serial.printf("Motion   : %s, auto-off %s, cutoff %u mV\r\n",
-                motionOk ? "ok" : "NOT FOUND (motion auto-off disabled)",
-                (cfg.autoOffMin && motionOk) ? "on" : "off", cfg.lowVoltMv);
+  (void)radioOk;
+  (void)motionOk;
+  printBanner();
 }
 
 // ---------------------------------------------------------------------------
@@ -1888,9 +2295,11 @@ void loop() {
   blePoll();
   continueReplay();
   handleButton();
+  debugCommands();
   sendFanet();
   sendFlarm();
   sendAdsl();
+  sendAdslLdr();
   pollRadio();
   sendRxStatus();
   varioSensors.poll();
@@ -1902,6 +2311,7 @@ void loop() {
     lastStatusMs = millis();
     bleSetBattery(batteryPercent(batteryVolts));
     bleSendStatus();
+    debugStatus();
     checkAutoOff();
 
     // Changes are written once they have settled rather than only at the end

@@ -404,6 +404,7 @@ void fillStatus(JsonDocument &doc) {
   doc["tx"]    = st.fanetTx;      // FANET frame count
   doc["txF"]   = st.flarmTx;      // FLARM frame count
   doc["txA"]   = st.adslTx;       // ADS-L frame count
+  doc["txL"]   = st.ldrTx;        // ADS-L frames on the low data rate channel
   doc["skip"]  = st.txSkipped;    // held back by the airtime account
   doc["busy"]  = st.txBusy;       // channel found in use
   doc["fSt"]   = st.flarmState;   // last radio status code
@@ -413,6 +414,10 @@ void fillStatus(JsonDocument &doc) {
   doc["gHz"]   = st.gnssHz;       // GNSS positions per second
   doc["utc"]   = st.utc;          // GNSS clock, which keys the FLARM cipher
   doc["geo"]   = serialized(String(st.geoidM, 1));
+  if (st.hasPps) {
+    doc["pps"] = st.ppsState;     // pulse per second: 0 none, 1 rejected, 2 in use
+    if (st.reportLagMs >= 0) doc["lag"] = st.reportLagMs;   // report after the pulse, ms
+  }
 }
 
 void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
@@ -440,11 +445,13 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     caps.add("fanet");
     caps.add("flarm");
     caps.add("adsl");
+    caps.add("ldr");
     caps.add("rx");
     caps.add("vario");
     if (s_status) {
       LiveStatus st{};
       s_status(st);
+      if (st.hasPps) caps.add("pps");
       if (st.baro) caps.add("baro");
       if (st.imu)  caps.add("imu");
       if (st.mag)  caps.add("mag");

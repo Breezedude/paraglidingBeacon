@@ -15,9 +15,12 @@
 //  listening on one frequency all the time does not show the problem, which is
 //  how it goes unnoticed.
 //
-//  This board has no pulse-per-second line from the GNSS receiver, so the
-//  start of the second is estimated from when its report arrives. Plain
-//  arithmetic, no hardware, so it can be tested on a host.
+//  ADS-L has a third channel besides, in another band, see kAdslLdrWindow.
+//
+//  The start of the second is estimated from when the GNSS receiver's report
+//  arrives. A board with a pulse-per-second line knows it exactly instead, as
+//  long as the pulses are there and agree with the reports. Plain arithmetic,
+//  no hardware, so it can be tested on a host.
 // ===========================================================================
 
 #include <cstdint>
@@ -25,11 +28,24 @@
 namespace timing {
 
 // How long after the start of a second the position sentence of the receiver's
-// report has arrived in full. Not a measured figure for this receiver: it is
-// the value other firmware for the same chip assumes, and the transmit windows
-// below are placed so that being wrong by a good hundred milliseconds either
-// way still lands inside the slot.
-constexpr uint32_t kSentenceLatencyMs = 90;
+// report has arrived in full. Measured on a T1000-E against NTP-corrected time
+// (tools/measure_timing.py): with four reports a second, the sentence of the
+// full second is complete 37 to 50 ms after it, 45 ms in the middle, and the
+// earliest of five, which is what the clock goes by, about 44 ms. One device
+// and one receiver firmware, so the windows below still allow for an error of
+// kClockToleranceMs either way.
+constexpr uint32_t kSentenceLatencyMs = 45;
+constexpr int      kClockToleranceMs  = 35;
+
+// A frame is not on the air the moment it is due. Measured on the same
+// device: setting the modem up takes 9 ms, listening 10 ms, and the emission
+// begins about 3 ms into the transmit call, so 22 ms after the frame was due
+// with listening and 12 ms without. It is over at most 40 ms after it was due,
+// and the radio is free again after at most 46 ms, which includes going back
+// to receive where that is switched on.
+constexpr int kEmissionLeadMinMs = 10;
+constexpr int kEmissionEndMaxMs  = 40;
+constexpr int kRadioBusyMaxMs    = 46;
 
 // A report can only ever be seen late, never early: the loop may have been
 // busy when it came in. The earliest of the last few reports is therefore the
@@ -41,12 +57,45 @@ constexpr unsigned kReportHistory = 5;
 // Without a report for this long the estimate is no longer trusted.
 constexpr uint32_t kSyncTimeoutMs = 3000;
 
+// ---- pulse per second -------------------------------------------------------
+// The line is only believed while it behaves like one: edges one second apart,
+// this many times in a row, the last one recent, and marking a second that
+// lies within reach of the one the reports imply. A line that floats, a pin
+// that turns out to carry something else, or a receiver that pulses before it
+// has aligned itself to UTC all fail one of these, and the estimate from the
+// reports is used as if there were no line.
+constexpr uint32_t kPulseToleranceMs = 20;    // around the 1000 ms between edges
+constexpr uint8_t  kPulsesToTrust    = 2;     // intervals, so three edges
+constexpr uint32_t kPulseTimeoutMs   = 2500;
+constexpr uint32_t kPulseAgreementMs = 250;
+
+enum class PulseState : uint8_t {
+  None,       // no edges, or none lately
+  Rejected,   // edges, but irregular or at odds with the reports
+  InUse,
+};
+
 class SecondClock {
  public:
   // Call when the position sentence of a report has been received in full.
   void onReport(uint32_t nowMs);
 
+  // Call with the local time of each rising edge of the pulse-per-second line.
+  void onPulse(uint32_t edgeMs);
+
+  // Reports are needed either way: the pulse says where the second starts,
+  // not that the receiver has a fix or which second it is.
   bool synced(uint32_t nowMs) const;
+
+  // Whether the phase comes from the pulse rather than from the reports. The
+  // transmit windows may then use the slot up to its edges.
+  bool precise(uint32_t nowMs) const { return pulseState(nowMs) == PulseState::InUse; }
+  PulseState pulseState(uint32_t nowMs) const;
+
+  // How long after the pulse the last report was complete, which is what
+  // kSentenceLatencyMs assumes without being able to measure it. -1 without
+  // a steady pulse.
+  int32_t reportLagMs() const { return reportLagMs_; }
 
   // Milliseconds since the start of the current UTC second, 0..999.
   uint32_t msIntoSecond(uint32_t nowMs) const;
@@ -54,7 +103,12 @@ class SecondClock {
   // Local time at which the current UTC second started.
   uint32_t secondStart(uint32_t nowMs) const { return nowMs - msIntoSecond(nowMs); }
 
-  void reset() { count_ = 0; }
+  void reset() {
+    count_ = 0;
+    pulseSeen_ = false;
+    pulseSteady_ = 0;
+    reportLagMs_ = -1;
+  }
 
  private:
   uint32_t history_[kReportHistory] = {};   // estimated second starts
@@ -62,6 +116,11 @@ class SecondClock {
   unsigned next_   = 0;
   uint32_t refMs_  = 0;                     // local time of a second boundary
   uint32_t lastMs_ = 0;                     // when the last report came in
+
+  uint32_t pulseMs_     = 0;                // local time of the last edge
+  bool     pulseSeen_   = false;
+  uint8_t  pulseSteady_ = 0;                // intervals of one second in a row
+  int32_t  reportLagMs_ = -1;
 };
 
 // A stretch of the second in which one transmission is allowed to start.
@@ -75,17 +134,28 @@ struct Window {
   uint16_t deadline;
 };
 
-// Nominal times. With the receiver's latency unknown to within roughly
-// -60..+120 ms, the actual emissions fall between 410 and 790 ms for the two
-// windows in slot 0 and between 800 and 1000 ms for the one in slot 1.
+// When a frame is due, by this device's clock. The emission follows by
+// kEmissionLeadMinMs to kEmissionEndMaxMs, and the clock may be off by
+// kClockToleranceMs: with both, every emission has to lie inside its slot,
+// and a host test holds the windows to that.
 //
-// ADS-L has a slot of its own besides: its "Direct" slot ends at 1000 ms
-// (spec C.5), which together with the 800 ms where slot 1 begins leaves the
-// lower window a few milliseconds wide. A frame that finds the channel busy
-// there waits longer than that and is dropped for the second.
+// ADS-L has a slot of its own besides: its "Direct" slot lasts from 450 to
+// 1000 ms (spec C.5), so of slot 1 only the first 200 ms are open to it.
 constexpr Window kFlarmWindow     {470, 540, 600};   // slot 0, 868.2 MHz
 constexpr Window kAdslUpperWindow {600, 660, 670};   // slot 0, 868.4 MHz
-constexpr Window kAdslLowerWindow {860, 866, 872};   // slot 1, 868.2 MHz
+constexpr Window kAdslLowerWindow {825, 900, 925};   // slot 1, 868.2 MHz
+
+// With the second known from the pulse there is no clock error to keep clear
+// of, and the lower window can use most of what slot 1 and the Direct slot
+// have in common. The margins that remain are for a radio whose timing has
+// not been measured: the board with a pulse line is the X1.
+constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
+
+// ADS-L on its low data rate channel, 869.525 MHz. Nobody hops there, so the
+// two slots mean nothing to it; what binds it is the Direct slot, and the gap
+// the other frames leave. It is due once the radio is free of the upper frame
+// and is done before the lower window opens.
+constexpr Window kAdslLdrWindow   {710, 775, 810};
 
 // LoRa frames are not slotted, but they occupy the radio for some tens of
 // milliseconds, so they are kept clear of the windows above.

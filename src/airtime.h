@@ -14,6 +14,9 @@
 //    spectrum, and at least 100 ms between two transmissions on the same
 //    frequency.
 //
+//  ADS-L's low data rate channel on 869.525 MHz lies in another band with
+//  limits of its own, and is not part of this account, see radio.cpp.
+//
 //  This module keeps the account for either rule. Listening itself needs the
 //  radio and lives in radio.cpp. Plain arithmetic, no hardware, so it can be
 //  tested on a host.

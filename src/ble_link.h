@@ -34,7 +34,7 @@
 //  Replies:
 //    {"r":"hello","v":1,"fw":"...","mtu":244,"mot":true,"radio":true,
 //     "board":"T1000-E","flash":8388608,"caps":[...]}
-//      caps: fanet flarm adsl rx vario, and baro imu mag when found
+//      caps: fanet flarm adsl ldr rx vario, and pps baro imu mag when found
 //    {"r":"cfg","cfg":{...}}
 //    {"r":"ok","cmd":"<cmd>"}
 //    {"r":"err","cmd":"<cmd>","msg":"..."}
@@ -68,6 +68,7 @@ struct LiveStatus {
   uint32_t fanetTx;
   uint32_t flarmTx;
   uint32_t adslTx;
+  uint32_t ldrTx;           // ADS-L frames on the low data rate channel
   uint32_t txSkipped;       // frames held back by the airtime account
   uint32_t txBusy;          // times the channel was found in use
   int      flarmState;      // last radio status code, 0 is success
@@ -79,6 +80,9 @@ struct LiveStatus {
   uint8_t  gnssHz;          // positions per second the receiver delivers
   uint32_t utc;             // the GNSS clock as unix seconds, 0 while unknown
   float    geoidM;          // sea level above the ellipsoid
+  bool     hasPps;          // the board has a pulse-per-second line
+  uint8_t  ppsState;        // timing::PulseState: 0 none, 1 rejected, 2 in use
+  int32_t  reportLagMs;     // GNSS report after the pulse, -1 while unknown
   // What does not change while running, reported in the hello.
   const char *board;        // "T1000-E" or "X1"
   bool     baro, imu, mag;  // sensors found

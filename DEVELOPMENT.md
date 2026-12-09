@@ -11,15 +11,18 @@ day to day use see [README.md](README.md).
 |---|---|
 | FANET tracking (type 1 in the air, type 7 on the ground) | received by a ground station |
 | FANET name (type 2) | implemented |
-| FLARM legacy V6 and V7 | frame format accepted by a ground station; not yet confirmed with the transmit slots |
-| ADS-L (ED 2022/024/R) | golden vector and the spec's worked examples verified on host; not yet confirmed on air |
-| Four GNSS fixes a second (ADS-L position age) | **not yet run on a device**; the status field `gHz` shows whether the receiver took it |
+| FLARM legacy V6 and V7 | frame format accepted by a ground station; transmit times measured against UTC on a T1000-E, inside the slot; reception by a receiver that hops not yet confirmed |
+| ADS-L (ED 2022/024/R) | golden vector and the spec's worked examples verified on host; transmit times measured, inside the slots; not yet confirmed by a receiver |
+| ADS-L on the O-band low data rate channel (LDR) | packet and checksum verified on host against the spec's routine; the radio accepts the settings and transmits; **not yet received by anything** |
+| Four GNSS fixes a second (ADS-L position age) | runs on a T1000-E. In one of eight starts the receiver stayed at one a second; since then every setting waits for the receiver's answer |
+| Transmit timing | measured on a T1000-E against NTP-corrected time, see [Where the second starts](#where-the-second-starts) |
 | Receive path | implemented, one protocol at a time, off by default |
 | NMEA over Bluetooth, configuration page | in use with a Chromium browser on Windows |
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
-| Listen before talk, airtime account | host tested; **not yet run on a device** |
+| Listen before talk, airtime account | host tested; runs on a T1000-E, where listening takes 10 ms a frame; the threshold is unchecked |
 | Current while switched off | reasoned from the circuit, not measured |
 | MeshTracker X1 (LR2021, barometer) | written from Seeed's block diagram and the Meshtastic board definition; **not yet run on a device** |
+| Pulse per second on the X1 | host tested; **not yet run on a device**, and whether P0.04 carries the pulse is not confirmed |
 | Board detection | the T1000-E side confirmed by its radio reply; the LR2021 reply is from the data sheet |
 | Vario: fusion and baro-only filter | ported from UltraBeep with its host tests; flown there, not here |
 | Vario tones on the buzzer | **not yet heard on a device**; the pitches are a first guess for this piezo |
@@ -28,11 +31,11 @@ day to day use see [README.md](README.md).
 | LSM6DSO, BMM350 drivers | written to the data sheets, no board to run them on yet |
 
 The FLARM check was made on the frame format alone. The frames have not changed
-since, but they are now sent in their time slots, and reception by a station
-that hops with those slots is still to be confirmed. Until it is, treat FLARM
-and ADS-L as experimental.
+since, but they are now sent in their time slots. That they leave the device
+inside those slots is measured; reception by a station that hops with them is
+still to be confirmed. Until it is, treat FLARM and ADS-L as experimental.
 
-All three protocols share the single transceiver, so the modem is
+All protocols share the single transceiver, so the modem is
 switched between LoRa and 2-FSK several times a second. The same constraint
 applies to reception: only one protocol can be listened for at a time, and
 listening keeps the receiver powered continuously, so it is off unless asked
@@ -61,8 +64,20 @@ into its bootloader and copy the file onto the drive that appears.
 Target: nRF52840 with SoftDevice S140 7.3.0, application start `0x27000`, UF2
 family `0xADA52840`. The build uses C++17.
 
-For a release, raise `FW_VERSION` in `src/config.h`, build, and attach both
-`.uf2` files. The configuration page is published separately, see
+While developing, a device that runs this firmware takes a new build over its
+USB cable, without the button:
+
+```bash
+pio run -e t1000e -t upload --upload-port COM15
+pio run -e t1000e-bench -t upload --upload-port COM15    # with the test keys
+```
+
+The port is opened at 1200 baud, which sends the device into its bootloader,
+and the application is written from there. The settings survive. See
+[Diagnostic output](#diagnostic-output) for what the same port says afterwards.
+
+For a release, raise `FW_VERSION` in `src/config.h`, build `t1000e`, and attach
+both `.uf2` files from `.pio/build/t1000e/`, not those of the bench build. The configuration page is published separately, see
 [Configuration page](#configuration-page).
 
 ### Project layout
@@ -197,7 +212,7 @@ the only published pin list. Its pins as used here:
 |---|---|---|
 | LR2021 | same SPI pins; IRQ on DIO8, no antenna switch, LDO, TCXO 1.6 V | |
 | GNSS EN / RESET / VRTC | P1.11 / P0.08 / P1.13 | P1.11 is EN too; P0.08 is VRTC, P1.13 the flash supply |
-| GNSS SINT / RINT / PPS | P0.30 / P0.29 / P0.04 | |
+| GNSS SINT / RINT / PPS | P0.30 / P0.29 / P0.04 | The sources disagree about P0.04: Seeed and SoftRF call it the pulse line, Meshtastic an ADC input. It is only ever read, see [Where the second starts](#where-the-second-starts) |
 | I²C SDA / SCL | P1.15 / P1.14 | GNSS RST / RESETB |
 | Sensor supply | P1.07 | same |
 | Haptic driver enable (DRV2605) | P1.05 | buzzer enable |
@@ -322,7 +337,7 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 Replies:
 
 ```json
-{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","rx","vario"]}
+{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","ldr","rx","vario"]}
 {"r":"cfg","cfg":{...}}
 {"r":"ok","cmd":"set"}
 {"r":"err","cmd":"set","msg":"missing cfg"}
@@ -352,7 +367,7 @@ does not repeat it every second:
 | `radio` | radio initialised |
 | `board` | `T1000-E` or `X1` |
 | `flash` | external flash in bytes, `0` if it did not answer |
-| `caps` | what this build can do, for clients that want to hide the rest; `baro`, `imu` and `mag` when those sensors were found |
+| `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu` and `mag` when those sensors were found. The page shows the ADS-L LDR switch only for `ldr` |
 
 The rules that let either side grow without breaking the other: unknown
 commands get an error, unknown fields are ignored, absent fields keep their
@@ -374,13 +389,14 @@ refuse a second one while the first is in the air.
 | `fProto` | FLARM format: `0` alternate, `6` V6 only, `7` V7 only |
 | `acType` | aircraft type 0–7 |
 | `online`, `fanet`, `flarm`, `adsl` | feature switches |
+| `ldr` | ADS-L on the O-band low data rate channel, independent of `adsl` |
 | `rxOn` | listen for other aircraft; off leaves the receiver idle |
 | `rxProto` | protocol to listen for: `0` FLARM, `1` FANET, `2` ADS-L |
 | `adslAddr` | ADS-L device address (24 bit), `0` derives it from the FLARM identity |
 | `adslTable` | ADS-L address mapping table, six bits: `5` ICAO, `6` FLARM, `7` OGN (default), `8` FANET |
 | `gnssVrtc` | keep the GNSS backup supply on while the device is off, so the receiver keeps its clock and satellite data and the next fix is quick |
 | `trackMs`, `nameMs` | transmission intervals |
-| `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band) |
+| `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band). Does not apply to `ldr` |
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
 | `vario` | vario tones on the buzzer, see [Vario](#vario) |
 | `buzzer` | 0–100 % |
@@ -417,7 +433,7 @@ re-derives the identity when the file is older, keeping every other setting.
 | `spd`, `clb`, `hdg` | speed in km/h, climb in m/s (from the barometer where there is one), track in degrees |
 | `bat`, `batP` | battery volts and percent |
 | `chg` | USB VBUS present, i.e. charging |
-| `tx`, `txF`, `txA` | FANET, FLARM and ADS-L frame counts |
+| `tx`, `txF`, `txA`, `txL` | FANET, FLARM, ADS-L and ADS-L LDR frame counts |
 | `skip` | frames held back by the airtime account |
 | `busy` | times the channel was found in use before a frame |
 | `fV7` | whether the last FLARM frame used the newer format |
@@ -427,6 +443,8 @@ re-derives the identity when the file is older, keeping every other setting.
 | `gHz` | positions per second from the GNSS receiver: 4 as configured, 1 if it ignored that |
 | `utc` | GNSS clock as unix seconds, `0` while unknown; the debug console shows how far it is from the computer's |
 | `geo` | sea level above the WGS84 ellipsoid in metres, from the receiver |
+| `pps` | only on a board with a pulse line: `0` no pulses, `1` pulses that are not believed, `2` the pulse sets the second, see [Where the second starts](#where-the-second-starts) |
+| `lag` | with a steady pulse: milliseconds from the pulse to the end of the position sentence, the figure the boards without a pulse line have to assume |
 
 ### Who may configure
 
@@ -762,6 +780,19 @@ firmware left behind:
 | `$PAIR050,250` | four fixes a second, for the 500 ms limit on the age of an ADS-L position. Sentences from the full second mark the UTC second and go to Bluetooth; the others only update the position |
 | `$PAIR066,1,1,1,1,0,0` | GPS, GLONASS, Galileo and BeiDou. Four constellations rather than GPS alone is the single biggest lever on time to first fix and on holding a fix under a wing |
 | `$PAIR062,<id>,<rate>` | `GGA` and `RMC` on every fix, `GSV` on every fourth, for the satellite display; everything else off |
+| `$PAIR752,2,100` | only on a board with a pulse line: a pulse of 100 ms each second while there is a 3D fix. From the protocol specification of Quectel's modules on the same chip (packet type 752: `2` is "3D fix only", the width is in milliseconds); **not tried on a device** |
+
+The receiver answers each command with `$PAIR001,<command>,<result>`, `0`
+for done. A setting is sent again every 300 ms until its answer is in, up to
+ten times: sent blind, the list was once seen to leave the receiver at one fix
+a second with its default sentences. What became of each is in the start-up
+text on the USB port, for example `setup 066:0 050:0 062:0 ...`, with `-1` for
+no answer and `x3` behind a command that had to be sent three times.
+
+Until the receiver knows the time, its fixes are not on the quarter seconds
+(`.012`, `.262`, ...). None of them is on the full second then, so the clock
+for the transmit slots stays unsynchronised, which is right: the time is not
+known yet either.
 
 What remains outside the firmware's reach is the antenna: a small one, in a
 case that also holds a transmitter. A cold start, after the backup supply was
@@ -814,6 +845,15 @@ movement, but only one of them keeps drifting. A brisk walk uphill is about
 The detector reads the **filtered** speed and altitude; raw values jitter enough
 on the ground to change its mind. A lost fix resets the evidence but not the
 state: what happened while nothing was received cannot count towards either.
+
+**Climb does not count for the first minute after a fix.** A receiver that has
+just found its position is still finding its altitude. On a table a T1000-E
+brought it in by 20 m over half a minute, at up to 1.4 m/s, and reported a
+flight thirteen seconds after its first fix, for a minute, on every start.
+Speed counts from the first reading, so a beacon switched on in the air or
+shortly before a launch is not held back by this; what it costs is that a
+pilot who switches on while already parked in lift without ground speed is
+shown as on the ground for up to a minute.
 
 **A known limitation:** driving to a launch reads as flying, because it is fast
 and the rule says fast is flying. FANET has a `Vehicle` ground status that would
@@ -1179,6 +1219,11 @@ navigation app does, so what the console then shows is what such an app
 receives. Nothing changes on the device, and the subscription ends with the
 connection.
 
+Every ten seconds the console prints a line about the clock: the GNSS time and
+how far it is from the computer's, the geoid height, the GNSS rate, and on a
+board with a pulse line whether the pulse is in use and how long after it the
+report arrived.
+
 **Force air** makes the beacon transmit as flying and at the full rate whatever
 the flight detector says: FANET as tracking rather than ground tracking, FLARM
 and ADS-L with their airborne state. It is for testing on the ground, where
@@ -1210,11 +1255,70 @@ button, a reconnect with a stored key and a failure.
 
 ---
 
+## Diagnostic output
+
+The USB serial port (115200 baud, any terminal) is silent until something
+opens it, and then prints. It never waits for the terminal: a line that does
+not fit into the port's buffer is dropped, so a terminal that stops reading
+cannot disturb the transmit timing.
+
+When the port is opened, what the device is:
+
+```
+=== Breezedude Beacon 0.5.0 ===
+Board    : T1000-E (radio reply 07 22 01 03 07)
+Sensors  : accel yes, baro no, imu no, mag no
+Radio    : ok (status 0)
+Transmit : fanet 1, flarm 1, adsl 1, ldr 1, lbt 1, power 16 dBm
+Receive  : fanet
+GNSS     : running, setup 066:0 050:0 062:0 062:0 062:0 062:0 062:0 062:0 062:0
+```
+
+Then lines, each led by the millisecond counter at the moment it was written:
+
+| Line | Meaning |
+|---|---|
+| `gga 140604.250` | a position sentence is complete, with the fix time it carries; `rmc` likewise |
+| `tx flarm7 sent at 473 took 42 radio 0 setup 8789 listen 9766 air 12695` | a transmission: what, the outcome (`sent`, `busy`, `nobudget`, `FAILED`), where in the second it was due by the device's own clock, how long the radio was occupied in ms, the radio's status code, and in microseconds the time to set the modem up, to listen, and in the transmit call |
+| `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/17/17/17 skip 0 busy 0` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, and the counters for FANET, FLARM, ADS-L and ADS-L LDR |
+| `gnss setup 066:0 ...` | the receiver's answers once the settings are through |
+
+All of the above is output. A release build takes nothing from the port:
+what arrives there is read and thrown away, so that nothing plugged into the
+USB socket can change what the beacon transmits.
+
+The bench build, `pio run -e t1000e-bench` (`-DBENCH_KEYS=1`), takes single
+keys, and says so in its start-up text. `a` switches Force air on and off, the
+same switch as in the page's debug console, `f` steps the FLARM format through
+V6, V7, alternating and back to the configured one, and `?` lists the keys.
+Neither is stored.
+
+`t` feeds test traffic through the receive path: an aircraft for FANET, for
+each FLARM format and for ADS-L, at known offsets from the beacon's own
+position, a FANET name and a weather station. The frames are built by the
+encoders and handled like received ones, so the sentences a navigation app
+gets for them can be checked without a second transmitter
+(`tools/check_ble_nmea.py` reads them as such an app would). It does not
+exercise the radio's receiver.
+
+`tools/measure_timing.py` reads these lines, corrects the computer's clock by
+NTP, and reports how long the position sentence takes and where in the true
+UTC second every transmission was on the air:
+
+```
+python tools/measure_timing.py COM15 240
+gga .000  n=240  earliest   38.4  5%   39.5  median   44.8  95%   49.0 ms after the fix
+tx flarm7     n= 22 sent= 22  on air  486.. 568 ms of the true second, slot 400..800, outside 0  ...  own clock -1 ms from UTC
+```
+
+Its accuracy is that of the NTP exchange, a few milliseconds on a good
+connection; it prints the round trip and how far the servers disagree.
+
 ## Radio driver
 
 The chip is reset and calibrated once, in `Radio::initChip()`. After that a
 change of modem is the packet type command followed by every setting of the
-new modem, a few milliseconds in all. The library keeps the packet type command
+new modem, 9 ms in all for the FSK modems. The library keeps the packet type command
 to itself, because its own way of changing modem is `begin()`; `Lr1110Modem`
 makes it reachable.
 
@@ -1241,6 +1345,10 @@ Board specifics, all three from the manufacturer's board support code:
 The FSK receive bandwidth is 234 kHz. The signal is 200 kHz wide, 100 kbit/s
 with 50 kHz deviation, and the next narrower setting cuts into it.
 
+The low data rate channel of ADS-L is a fourth modem setting: other bit rate,
+deviation, filter and frequency, and its own power, see [ADS-L](#ads-l). It
+only transmits. `FskSettings` carries the Gaussian filter for that reason.
+
 ## Timing and channels
 
 FLARM and ADS-L divide each UTC second into two slots, and in Europe each slot
@@ -1258,38 +1366,72 @@ unsynchronised transmitter passes a bench test.
 
 What is sent when:
 
-| | Frequency | Nominal start, ms into the second |
-|---|---|---|
-| FANET | 868.2 MHz | 20 to 300, when due |
-| FLARM | 868.2 MHz | 470 to 540, every second |
-| ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame |
-| ADS-L, lower channel | 868.2 MHz | 870 to 980, every other frame |
+| | Frequency | Due, ms into the second | Measured on the air |
+|---|---|---|---|
+| FANET | 868.2 MHz | 20 to 300, when due | |
+| FLARM | 868.2 MHz | 470 to 540, every second | 486 to 568 |
+| ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame | 622 to 685 |
+| ADS-L LDR | 869.525 MHz | 710 to 775, every second | 733 to 806 |
+| ADS-L, lower channel | 868.2 MHz | 825 to 900, every other frame; 805 to 920 with a pulse-per-second clock | 856 to 911 |
+
+A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
+10 ms to listen, and a few more inside the transmit call. The last column is
+from a T1000-E over four minutes, in true UTC.
 
 The moment inside each window is random per second, so devices whose clocks
 agree do not transmit on top of each other. FLARM stays in slot 0 so that a
 receiver on 868.2 MHz alone hears every frame as well. LoRa is not slotted, but
 it occupies the radio for tens of milliseconds and is kept clear of the rest.
 
+Nobody hops on the low data rate channel, so the two slots mean nothing to it.
+The spec defines no time slot for it either, but describes its receivers as
+listening in the Direct slot, 450 to 1000 ms (G.2.3), so that is where the
+frame goes: into the gap the other frames leave. A frame occupies the radio
+for up to 46 ms, from setting up the modem to being back in receive, and the
+host test holds the windows apart by that.
+
 ### Where the second starts
 
-The board has no pulse-per-second line, so the start of the second is taken
-from the arrival of the `GGA` sentence, which leads each report, minus an
-assumed latency of 90 ms (`slot_clock.*`). A report can be seen late, when the
+On the T1000-E, which has no pulse-per-second line, the start of the second is
+taken from the arrival of the `GGA` sentence, which leads each report, minus a
+latency of 45 ms (`slot_clock.*`). A report can be seen late, when the
 loop was busy, but never early, so the earliest of the last five is used; a
 lasting shift, such as the receiver aligning its output to UTC after the first
 fix, is followed within five seconds.
 
-The latency is an assumption, not a measurement. The windows are placed so that
-an error of −60 to +120 ms still lands every frame inside its slot, and a host
-test holds them to that. A frame that cannot start before its deadline is
-dropped for that second rather than sent in the wrong slot.
+The latency is measured, on one T1000-E, with `tools/measure_timing.py`: the
+sentence of the full second is complete 37 to 50 ms after the fix, 45 ms in the
+middle, at one fix a second as at four. Until then the firmware assumed 90 ms,
+the figure other firmware for this receiver uses, and its clock ran 46 ms
+ahead; with 45 ms it is within 2 ms of UTC. That is one device and one
+receiver firmware, so the windows are placed so that an error of 35 ms either
+way still lands every emission inside its slot, and a host test holds them to
+that. A frame that cannot start before its deadline is dropped for that second
+rather than sent in the wrong slot.
+
+The X1 has a pulse line. Its rising edge is the start of the second, noted by
+an interrupt to the millisecond, and with it the lower ADS-L window grows from
+75 to 115 ms. The firmware has never seen that line, so
+it is believed only while it behaves like one (`SecondClock::pulseState()`):
+
+- edges one second apart, within 20 ms, three in a row
+- the last one less than 2.5 s ago
+- the second it marks within 250 ms of the one the reports imply
+- and reports arriving, because the pulse says nothing about which second it is
+
+Anything else, a floating pin, a line that carries something other than the
+pulse, a receiver that pulses before it has aligned itself to UTC, leaves the
+clock on the reports exactly as on the T1000-E. The status field `pps` says
+which it is, and `lag` gives the measured time from the pulse to the end of the
+sentence, to compare with the 45 ms measured on the T1000-E from outside.
 
 Reception does not hop yet: it stays on 868.2 MHz and so hears FLARM from slot
 0 and ADS-L from slot 1 only.
 
 ## Sharing the band
 
-All three protocols transmit between 868.0 and 868.6 MHz. ETSI EN 300 220-2
+FANET, FLARM and the two main channels of ADS-L transmit between 868.0 and
+868.6 MHz. ETSI EN 300 220-2
 (V3.3.1, 2025) calls that band M and allows two ways of using it:
 
 | | Duty cycle | Polite spectrum access |
@@ -1305,6 +1447,11 @@ Polite access may add frequency agility, moving to another channel when one is
 busy, but does not have to. These protocols cannot: their frequencies are fixed.
 
 The `lbt` setting chooses between the two, and is on by default.
+
+ADS-L LDR is in another band, 869.4 to 869.65 MHz: 500 mW e.r.p. and 10 % duty
+cycle. It is kept out of the account below. The beacon sends at most one such
+frame a second, 9 ms, which is under 1 % without any bookkeeping. It listens
+before the frame like the others while `lbt` is on.
 
 ### The account
 
@@ -1335,6 +1482,7 @@ transmit call took, which includes starting the transmitter.
 | FANET name, up to 28 bytes | up to 35.5 ms |
 | FLARM | 4.9 ms |
 | ADS-L | 4.6 ms |
+| ADS-L LDR, not in this account | 9.0 ms |
 
 ### Who gives way
 
@@ -1363,7 +1511,8 @@ two milliseconds (`Radio::channelClear()`). If the loudest sample is at or
 above −85 dBm the channel counts as busy, and the frame is tried again after a
 random 5 to 25 ms, still inside its window; past the window's deadline it is
 dropped for that second. The 100 ms pause per frequency is handled the same
-way.
+way. ADS-L asks for longer pauses, 15 to 250 ms on its main channels and 10 to
+50 ms on the low data rate one, and gets them.
 
 The standard measures the threshold at the antenna: 15 dB above the
 sensitivity it requires, −79 dBm for 200 kHz and −78 dBm for 250 kHz of
@@ -1371,8 +1520,10 @@ channel, assuming an antenna with no gain over a dipole. This one has less,
 which would allow a higher figure at the chip. −85 dBm stays clear of that and
 far above the noise floor.
 
-The cost is a little over two milliseconds of receive current per frame. With
-one to three frames a second that averages out well under 0.1 mA.
+The sampling is two milliseconds, but measured from outside the step takes
+10 ms after a change of modem and 4 ms without one: the receiver has to start,
+and each reading of the level is a transfer on the bus. With one to four
+frames a second that is a few tenths of a milliamp on average.
 
 The pause per frequency interacts with the windows. FANET and FLARM share
 868.2 MHz, and a long FANET frame late in its window can push FLARM towards the
@@ -1384,6 +1535,9 @@ second.
 The band allows 25 mW e.r.p., about 14 dBm, which is the default. The setting
 goes up to the chip's 22 dBm, and the firmware does not cap it: the antenna in
 the case is small, and what it radiates is left to the user's judgement.
+
+ADS-L LDR ignores the setting and always uses 22 dBm. Its band allows 27 dBm
+e.r.p., and the spec names 20 to 27 dBm as the nominal power of the channel.
 
 ## Radio formats
 
@@ -1493,7 +1647,7 @@ Rules that shape the transmit side:
 | G.1.16 | A position may be at most 500 ms old when it goes out | the receiver reports four times a second (`$PAIR050,250`), and a frame is only built from a fix younger than that. A receiver that keeps reporting once a second is reported as `gHz` 1, and frames then go out anyway, too old |
 | G.1.16 | On the ground once every 10 seconds | while walking as well; Force air lifts it |
 | G.1.17 | Uncertified devices report their accuracy rather than all zeros | HFOM = 2 x HDOP x 6 m (G.1.14) |
-| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | with the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms) and our clock's uncertainty, the 868.2 MHz window is only a few milliseconds wide |
+| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | with the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms), the frame on 868.2 MHz has to be on the air between 800 and 1000 ms |
 | C.2 | Backoff after a busy channel 15 to 250 ms | ADS-L only; a frame whose backoff runs past its window is dropped for that second |
 | G.1.7-9 | The all-ones code of a field means "not available" | the largest values encode one below it (236 m/s, 61104 m, -118 m/s) |
 
@@ -1502,8 +1656,59 @@ version above Issue 2, and leaves altitude, speed or climb out of `$PFLAA`
 when the sender marked them unavailable. The Issue 2 categories 14 to 17 are
 mapped.
 
-Not implemented: the Status payload (G.2), the O band, signatures,
-forcing a frame through a channel held busy for 3 s (D.3, optional). Hang
+#### O-band low data rate channel
+
+The same 24 byte frame, sent once more on 869.525 MHz (`ldr`, off by default).
+Only the physical layer and the wrapping differ (C.3, D.1.2):
+
+| | Main channels | LDR |
+|---|---|---|
+| Frequency | 868.2 and 868.4 MHz in turn | 869.525 MHz |
+| Modulation | 2-GFSK, 100 kchip/s, ±50 kHz, BT 0.5 | 2-GFSK, 38.4 kbit/s, ±12.5 kHz, BT 1.0 |
+| Line coding | Manchester | none |
+| Preamble | `01` at least five times, then `1001 1001` | `10` forty times |
+| Sync word | `72 4B`, Manchester coded | `B4 2B` |
+| Packet | length byte, frame | `00 00 00 00 18 71`, frame, CRC-8 |
+| Power | as set, 14 dBm by default | 22 dBm |
+| Backoff | 15 to 250 ms | 10 to 50 ms |
+
+The channel and its wrapping come from PilotAware; the spec says as much
+(C.1, D.1.2: "for compatibility with legacy hardware"). Read against that
+format, the header is four address bytes, the length of the frame, and the
+starting value of the CRC-8 (polynomial `0x07`, start `0x71`).
+
+Three things the spec leaves open, and how they are settled here:
+
+- **What the CRC-8 covers.** The routine is printed without saying what it runs
+  over. Here it is the frame alone: the header ends in the starting value,
+  which makes no sense as part of the sum, and the OGN tracker firmware by one
+  of the spec's authors (`Radio_TxLDR()` in `ogn-radio.cpp`) does the same.
+- **When to send.** There is no slot for this channel, see
+  [Timing and channels](#timing-and-channels).
+- **How often.** Nothing channel specific, so the rules of the traffic payload
+  apply as on the main channels: every second in flight, every ten seconds on
+  the ground, and only from a position no older than 500 ms.
+
+The radio sends 32 bits of preamble itself and gets the other 48, `AA` six
+times, as the start of its eight byte sync word, followed by `B4 2B`. The data
+sheets do not say which of the two alternating patterns each chip uses for its
+own preamble, and this way the bits right before the sync word are the spec's
+either way.
+
+Issue 1 of the spec describes this channel with other parameters and Issue 2
+tells implementers not to use them.
+
+Who listens there: PilotAware writes that it moved its devices and its ground
+stations, in the United Kingdom and on the continent, to ADS-L in the O-band
+in December 2025
+([announcement](https://www.pilotaware.com/post/ads-l-4-srd860-issue-2-and-the-future-of-european-electronic-conspicuity)),
+and FLARM lists ADS-L on 869 MHz for its SkyLens ground receivers. The OGN
+tracker firmware sends and receives the channel. None of them has been tried
+against this beacon, and the beacon does not receive the channel itself.
+
+Not implemented: the Status payload (G.2), the O-band high data rate channel,
+signatures, forcing a frame through a channel held busy for 3 s (D.3,
+optional). Hang
 gliders go out as category 7, shared with paragliders: their own category, 16,
 would need protocol version 1, which Issue 1 receivers cannot read.
 
@@ -1511,10 +1716,11 @@ would need protocol version 1, which Issue 1 receivers cannot read.
 
 ## Known limitations
 
-- FLARM and ADS-L are not yet confirmed on air with their time slots, see
+- FLARM and ADS-L leave the device at the right time, which is measured, but
+  reception by a receiver that hops with the slots is not yet confirmed, see
   [Feature status](#feature-status).
-- Listening before each frame is not yet confirmed on hardware, and the
-  threshold has not been checked against a calibrated signal.
+- The threshold for listening before each frame has not been checked against
+  a calibrated signal.
 - Without `lbt`, FLARM and ADS-L together use nearly the whole 1 % on their
   own, and FANET is then sent rarely, see [Who gives way](#who-gives-way).
 - The configuration link is not encrypted, see
@@ -1526,7 +1732,16 @@ would need protocol version 1, which Issue 1 receivers cannot read.
   fitted was never established; RC is the safe choice but costs current.
 - The current while switched off has not been measured, see [Power](#power).
 - The latency of the GNSS report, which the transmit slots are timed from, is
-  assumed rather than measured.
+  measured on a single T1000-E. Other units and receiver firmware may differ;
+  the windows allow for 35 ms.
+- Listening and setting the modem up take 19 ms per FSK frame, most of it bus
+  transfers. Nothing depends on it being shorter, but it is time the radio is
+  not receiving.
+- ADS-L LDR has not been received by anything yet, and the beacon cannot
+  receive it itself.
+- The pulse per second of the X1 is unverified: the pin, the command that
+  configures it, and the interrupt have not run on a device. A pulse that
+  does not check out is ignored, so the worst case is the T1000-E's timing.
 - Reception stays on one frequency and therefore misses the slot in which the
   protocol being listened for uses the other one.
 - The motion threshold for the auto-off is set conservatively and has not been

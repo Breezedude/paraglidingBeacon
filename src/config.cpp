@@ -75,6 +75,7 @@ void cfgSetDefaults() {
   cfg.fanetOn = true;
   cfg.flarmOn = false;
   cfg.adslOn  = false;
+  cfg.adslLdrOn = false;
   cfg.adslTable = 7;      // OGN address table
   cfg.gnssVrtc = true;    // keep the GNSS RTC alive in system-off: the
                           // ephemeris is lost on power-off either way
@@ -113,6 +114,7 @@ void cfgToJson(JsonObject o) {
   o["fanet"]    = cfg.fanetOn;
   o["flarm"]    = cfg.flarmOn;
   o["adsl"]     = cfg.adslOn;
+  o["ldr"]      = cfg.adslLdrOn;
   o["adslAddr"] = cfg.adslAddr;
   o["adslTable"]= cfg.adslTable;
   o["gnssVrtc"] = cfg.gnssVrtc;
@@ -195,6 +197,7 @@ void cfgApplyJson(JsonObjectConst o) {
   if (o["fanet"].is<bool>())   cfg.fanetOn  = jsonBool(o["fanet"]);
   if (o["flarm"].is<bool>())   cfg.flarmOn  = jsonBool(o["flarm"]);
   if (o["adsl"].is<bool>())    cfg.adslOn   = jsonBool(o["adsl"]);
+  if (o["ldr"].is<bool>())     cfg.adslLdrOn = jsonBool(o["ldr"]);
   if (o["adslAddr"].is<int>()) {
     int64_t v = o["adslAddr"].as<int64_t>();
     cfg.adslAddr = uint32_t(v < 0 ? 0 : (v > 0xFFFFFF ? 0xFFFFFF : v));

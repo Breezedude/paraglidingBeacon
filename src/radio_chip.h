@@ -33,6 +33,7 @@ struct FskSettings {
   const uint8_t *syncWord;
   uint8_t        syncBytes;
   uint8_t        airBytes;    // fixed frame length
+  uint8_t        shaping;     // Gaussian filter, RADIOLIB_SHAPING_*
 };
 
 class ChipDriver {

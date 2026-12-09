@@ -49,13 +49,39 @@ constexpr uint8_t kAdslSyncWord[] = {0x55, 0x99, 0x95, 0xA6,
 constexpr size_t kFlarmAirBytes = proto::flarm::kFrameBytes;
 constexpr size_t kAdslAirBytes  = 2 * proto::ads_l::kFrameBytes;
 
+// ---- ADS-L low data rate: 2-GFSK, 38.4 kbit/s, no line coding (spec C.3) ----
+//  Another band, 869.4 to 869.65 MHz, which allows 500 mW e.r.p. and 10 % duty
+//  cycle. The frame is the one sent on the other two channels, in a different
+//  wrapping (proto::ads_l::buildLdrPacket).
+constexpr float    kLdrFrequency  = 869.525f;  // MHz
+constexpr float    kLdrBitrate    = 38.4f;     // kbit/s
+constexpr float    kLdrDeviation  = 12.5f;     // kHz
+constexpr float    kLdrBandwidth  = 78.2f;     // kHz, receive side only
+// The spec asks for 20 to 27 dBm e.r.p. on this channel. This is what both
+// chips can deliver, and the antenna takes some of it away again.
+constexpr int8_t   kLdrPowerDbm   = 22;
+
+// The preamble is "10" forty times, 80 bits, followed by the sync word B4 2B.
+// The chip is given the last 48 bits of the preamble as part of its sync
+// word, and sends the 32 before them itself. Which of the two alternating
+// patterns a chip uses for its own preamble is not something every data sheet
+// says, and this way the bits a receiver locks on to before the sync word are
+// right whichever it is.
+constexpr uint16_t kLdrPreamble   = 32;        // bits, from the chip
+constexpr uint8_t  kLdrSyncWord[] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xB4, 0x2B};
+constexpr size_t   kLdrAirBytes   = proto::ads_l::kLdrPacketBytes;
+
 const LoraSettings kFanet = {kFanetFrequency, kFanetBandwidth, kFanetSpreading,
                              kFanetCodingRate, kFanetSyncWord, kFanetPreamble};
 
 FskSettings fskFor(const uint8_t* syncWord, size_t airBytes, float frequencyMhz) {
   return {frequencyMhz, kFskBitrate, kFskDeviation, kFskBandwidth, kFskPreamble,
-          syncWord, 8, uint8_t(airBytes)};
+          syncWord, 8, uint8_t(airBytes), RADIOLIB_SHAPING_0_5};
 }
+
+const FskSettings kLdr = {kLdrFrequency, kLdrBitrate, kLdrDeviation, kLdrBandwidth,
+                          kLdrPreamble, kLdrSyncWord, sizeof(kLdrSyncWord),
+                          uint8_t(kLdrAirBytes), RADIOLIB_SHAPING_1_0};
 
 // ---- sharing the band, see airtime.h ----------------------------------------
 // Time on air of the slotted frames, which have a fixed length.
@@ -87,6 +113,9 @@ constexpr uint32_t kBackoffMinMs  = 5;
 constexpr uint32_t kBackoffSpanMs = 20;
 constexpr uint32_t kAdslBackoffMinMs  = 15;
 constexpr uint32_t kAdslBackoffSpanMs = 236;
+// The low data rate channel: 10 to 50 ms (spec C.3).
+constexpr uint32_t kLdrBackoffMinMs   = 10;
+constexpr uint32_t kLdrBackoffSpanMs  = 41;
 
 unsigned channelOf(float frequencyMhz) { return frequencyMhz > 868.3f ? 1U : 0U; }
 
@@ -147,6 +176,9 @@ bool Radio::apply(Mode mode, float frequencyMhz) {
     case Mode::Adsl:
       status_ = chip_->applyFsk(fskFor(kAdslSyncWord, kAdslAirBytes, frequencyMhz), power_);
       break;
+    case Mode::AdslLdr:
+      status_ = chip_->applyFsk(kLdr, kLdrPowerDbm);
+      break;
     default:
       return false;
   }
@@ -182,8 +214,10 @@ void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
   reserveUs_ = kReserveSeconds * ((flarmOn ? kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
 }
 
-// Listens on the frequency the modem is set to. The radio is in receive for
-// a little over two milliseconds and back in standby afterwards.
+// Listens on the frequency the modem is set to. Measured, this takes 10 ms
+// after a change of modem and 4 ms without one: the sampling itself is 2 ms,
+// the rest is the receiver starting and the level being read over the bus.
+// The radio is back in standby afterwards.
 bool Radio::channelClear() {
   receiving_ = false;
   // A radio that cannot listen cannot say the channel is free.
@@ -221,13 +255,42 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
     }
   }
 
+  const uint32_t setupStartUs = micros();
   if (!select(mode, frequencyMhz)) return Result::Failed;
+  setupUs_ = micros() - setupStartUs;
 
-  if (lbt_ && !channelClear()) {
+  uint32_t tookUs = 0;
+  const Result r = transmitNow(mode, data, len, tookUs);
+  if (r == Result::Busy) return r;
+
+  // Booked whether or not the radio reported success, and at the longer of
+  // estimate and measurement, which includes the time it took to start.
+  const uint32_t endMs = millis();
+  budget_.charge(endMs, tookUs > costUs ? tookUs : costUs);
+  offTime_.transmitted(endMs, channel);
+  return r;
+}
+
+// Listens, if that is switched on, and transmits on whatever the modem is set
+// to. Result::Busy means nothing went out.
+Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len, uint32_t& tookUs) {
+  const uint32_t listenStartUs = micros();
+  const bool clear = !lbt_ || channelClear();
+  listenUs_ = micros() - listenStartUs;
+  txUs_     = 0;
+  if (!clear) {
     ++busy_;
-    retryMs_ = (mode == Mode::Adsl)
-                   ? kAdslBackoffMinMs + uint32_t(random(kAdslBackoffSpanMs))
-                   : kBackoffMinMs + uint32_t(random(kBackoffSpanMs));
+    switch (mode) {
+      case Mode::Adsl:
+        retryMs_ = kAdslBackoffMinMs + uint32_t(random(kAdslBackoffSpanMs));
+        break;
+      case Mode::AdslLdr:
+        retryMs_ = kLdrBackoffMinMs + uint32_t(random(kLdrBackoffSpanMs));
+        break;
+      default:
+        retryMs_ = kBackoffMinMs + uint32_t(random(kBackoffSpanMs));
+        break;
+    }
     resumeReceive();
     return Result::Busy;
   }
@@ -235,14 +298,8 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
   receiving_ = false;
   const uint32_t startUs = micros();
   status_ = chip_->transmit(data, len);
-  const uint32_t tookUs = micros() - startUs;
-
-  // Booked whether or not the radio reported success, and at the longer of
-  // estimate and measurement, which includes the time it took to start.
-  const uint32_t endMs = millis();
-  budget_.charge(endMs, tookUs > costUs ? tookUs : costUs);
-  offTime_.transmitted(endMs, channel);
-
+  tookUs = micros() - startUs;
+  txUs_  = tookUs;
   return status_ == RADIOLIB_ERR_NONE ? Result::Sent : Result::Failed;
 }
 
@@ -259,7 +316,7 @@ Radio::Result Radio::sendFlarm(const uint8_t* data, size_t len) {
 
   // The FSK settings are sent afresh for the next frame. A run of consecutive
   // frames on one configuration was once seen to stop being received after
-  // the first, and re-sending costs a few milliseconds.
+  // the first, and re-sending costs 9 ms.
   mode_ = Mode::None;
 
   if (r == Result::Sent) ++flarmCount_;
@@ -276,6 +333,33 @@ Radio::Result Radio::sendAdsl(const uint8_t* data, size_t len, bool upperChannel
   mode_ = Mode::None;
 
   if (r == Result::Sent) ++adslCount_;
+  resumeReceive();
+  return r;
+}
+
+// The airtime account and the pause per frequency are those of the band
+// around 868.3 MHz and do not apply here. This band allows 10 % duty cycle,
+// and one frame of 9 ms a second, which is all the caller ever asks for, is
+// under 1 %.
+Radio::Result Radio::sendAdslLdr(const uint8_t* data, size_t len) {
+  if (!ready_ || len != proto::ads_l::kFrameBytes) return Result::Failed;
+
+  uint8_t air[kLdrAirBytes];
+  proto::ads_l::buildLdrPacket(data, air);
+
+  Result r = Result::Failed;
+  const uint32_t setupStartUs = micros();
+  const bool selected = select(Mode::AdslLdr, kLdrFrequency);
+  setupUs_ = micros() - setupStartUs;
+  if (selected) {
+    uint32_t tookUs = 0;
+    r = transmitNow(Mode::AdslLdr, air, sizeof(air), tookUs);
+  }
+
+  // The next frame of any kind sets the modem up afresh, its power included.
+  mode_ = Mode::None;
+
+  if (r == Result::Sent) ++ldrCount_;
   resumeReceive();
   return r;
 }

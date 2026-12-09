@@ -312,6 +312,42 @@ void test_ads_l_golden_frame() {
   TEST_ASSERT_FLOAT_WITHIN(0.01f, 0.0f, d.track);
 }
 
+// The checksum of the low data rate channel, against values worked out
+// independently from the routine printed in the spec (D.1.2).
+void test_ads_l_ldr_crc8() {
+  const uint8_t digits[] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
+  TEST_ASSERT_EQUAL_HEX8(0x1F, ads_l::ldrCrc8(digits, sizeof(digits)));
+
+  uint8_t zeros[ads_l::kFrameBytes] = {};
+  TEST_ASSERT_EQUAL_HEX8(0x2B, ads_l::ldrCrc8(zeros, sizeof(zeros)));
+
+  uint8_t counting[ads_l::kFrameBytes];
+  for (size_t i = 0; i < sizeof(counting); ++i) counting[i] = uint8_t(i);
+  TEST_ASSERT_EQUAL_HEX8(0x96, ads_l::ldrCrc8(counting, sizeof(counting)));
+}
+
+// Header, the frame untouched, and the checksum over the frame alone.
+void test_ads_l_ldr_packet_layout() {
+  uint8_t frame[ads_l::kFrameBytes] = {};
+  ads_l::buildFrame(sampleAdslState(), frame);
+
+  uint8_t packet[ads_l::kLdrPacketBytes];
+  memset(packet, 0xEE, sizeof(packet));
+  ads_l::buildLdrPacket(frame, packet);
+
+  TEST_ASSERT_EQUAL_UINT32(31, ads_l::kLdrPacketBytes);
+  const uint8_t header[] = {0x00, 0x00, 0x00, 0x00, 0x18, 0x71};
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(header, packet, sizeof(header));
+  TEST_ASSERT_EQUAL_HEX8_ARRAY(frame, packet + 6, ads_l::kFrameBytes);
+  TEST_ASSERT_EQUAL_HEX8(ads_l::ldrCrc8(frame, ads_l::kFrameBytes), packet[30]);
+
+  // What a receiver on that channel does with it: the frame inside is the
+  // same one the other channels carry.
+  ads_l::Decoded d;
+  TEST_ASSERT_TRUE(ads_l::decodeFrame(packet + 6, d));
+  TEST_ASSERT_EQUAL_HEX32(sampleAdslState().address, d.address);
+}
+
 void test_ads_l_check_pi_is_zero() {
   uint8_t frame[ads_l::kFrameBytes] = {};
   ads_l::buildFrame(sampleAdslState(), frame);
@@ -901,6 +937,8 @@ int main(int, char**) {
   RUN_TEST(test_ads_l_limits_are_not_the_invalid_codes);
   RUN_TEST(test_ads_l_horizontal_accuracy);
   RUN_TEST(test_ads_l_receiver_honours_unavailable_fields);
+  RUN_TEST(test_ads_l_ldr_crc8);
+  RUN_TEST(test_ads_l_ldr_packet_layout);
   RUN_TEST(test_fix_centiseconds);
   RUN_TEST(test_nmea_traffic_without_altitude);
 

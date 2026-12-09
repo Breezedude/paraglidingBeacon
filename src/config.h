@@ -47,6 +47,7 @@ struct Config {
   bool     fanetOn;
   bool     flarmOn;
   bool     adslOn;
+  bool     adslLdrOn;    // ADS-L on the O-band low data rate channel as well
   uint16_t trackMs;      // tracking interval
   uint16_t nameMs;       // name interval
   int8_t   txPower;      // dBm

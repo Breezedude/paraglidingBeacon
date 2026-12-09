@@ -91,6 +91,123 @@ void test_survives_the_millisecond_counter_wrapping() {
 }
 
 // ---------------------------------------------------------------------------
+//  Pulse per second
+// ---------------------------------------------------------------------------
+//  In these tests the reports arrive 50 ms later than the clock assumes, so
+//  the estimate from the reports is 50 ms late and a pulse that is used shows
+//  up as a phase 50 ms further on.
+namespace {
+constexpr uint32_t kRealLag = timing::kSentenceLatencyMs + 50;
+
+// Seconds 0..n-1 with a pulse at the start of each and a report after it.
+void runWithPulse(SecondClock& c, uint32_t seconds, uint32_t pulseOffset = 0) {
+  for (uint32_t s = 0; s < seconds; ++s) {
+    c.onPulse(kOrigin + s * 1000 + pulseOffset);
+    c.onReport(kOrigin + s * 1000 + kRealLag);
+  }
+}
+}  // namespace
+
+void test_without_a_pulse_the_reports_are_used() {
+  SecondClock c;
+  for (uint32_t s = 0; s < 4; ++s) c.onReport(kOrigin + s * 1000 + kRealLag);
+  const uint32_t now = kOrigin + 3500;
+  TEST_ASSERT_TRUE(timing::PulseState::None == c.pulseState(now));
+  TEST_ASSERT_FALSE(c.precise(now));
+  TEST_ASSERT_EQUAL_UINT32(450, c.msIntoSecond(now));      // 50 ms late
+  TEST_ASSERT_EQUAL_INT32(-1, c.reportLagMs());
+}
+
+void test_a_steady_pulse_sets_the_phase() {
+  SecondClock c;
+  runWithPulse(c, 2);
+  // Two edges are one interval: not believed yet.
+  TEST_ASSERT_TRUE(timing::PulseState::Rejected == c.pulseState(kOrigin + 1500));
+  TEST_ASSERT_EQUAL_UINT32(450, c.msIntoSecond(kOrigin + 1500));
+
+  c.onPulse(kOrigin + 2000);
+  c.onReport(kOrigin + 2000 + kRealLag);
+  const uint32_t now = kOrigin + 2500;
+  TEST_ASSERT_TRUE(c.precise(now));
+  TEST_ASSERT_EQUAL_UINT32(500, c.msIntoSecond(now));
+  TEST_ASSERT_EQUAL_UINT32(kOrigin + 2000, c.secondStart(now));
+  // And what the reports really take is now known.
+  TEST_ASSERT_EQUAL_INT32(int32_t(kRealLag), c.reportLagMs());
+}
+
+void test_a_pulse_needs_reports_as_well() {
+  SecondClock c;
+  for (uint32_t s = 0; s < 4; ++s) c.onPulse(kOrigin + s * 1000);
+  TEST_ASSERT_FALSE(c.synced(kOrigin + 3500));
+  TEST_ASSERT_FALSE(c.precise(kOrigin + 3500));
+}
+
+void test_an_irregular_pulse_is_not_believed() {
+  SecondClock c;
+  runWithPulse(c, 4);
+  TEST_ASSERT_TRUE(c.precise(kOrigin + 3500));
+
+  // A stray edge in between, as noise on the line would give.
+  c.onPulse(kOrigin + 3700);
+  TEST_ASSERT_FALSE(c.precise(kOrigin + 3800));
+  TEST_ASSERT_EQUAL_UINT32(750, c.msIntoSecond(kOrigin + 3800));   // reports again
+
+  // Believed again after two clean intervals.
+  for (uint32_t s = 4; s < 7; ++s) {
+    c.onPulse(kOrigin + s * 1000);
+    c.onReport(kOrigin + s * 1000 + kRealLag);
+  }
+  TEST_ASSERT_TRUE(c.precise(kOrigin + 6500));
+}
+
+void test_a_pulse_at_odds_with_the_reports_is_not_believed() {
+  SecondClock c;
+  // Steady, but 400 ms away from where the reports put the second: a line
+  // that carries something else, or a receiver not yet aligned to UTC.
+  runWithPulse(c, 5, 400);
+  const uint32_t now = kOrigin + 4700;
+  TEST_ASSERT_TRUE(timing::PulseState::Rejected == c.pulseState(now));
+  TEST_ASSERT_EQUAL_UINT32(650, c.msIntoSecond(now));
+}
+
+void test_a_pulse_a_little_before_the_estimate_is_believed() {
+  SecondClock c;
+  // The reports are quicker than assumed, so the estimate is early and the
+  // pulse comes after it.
+  for (uint32_t s = 0; s < 4; ++s) {
+    c.onPulse(kOrigin + s * 1000);
+    c.onReport(kOrigin + s * 1000 + timing::kSentenceLatencyMs - 30);
+  }
+  const uint32_t now = kOrigin + 3500;
+  TEST_ASSERT_TRUE(c.precise(now));
+  TEST_ASSERT_EQUAL_UINT32(500, c.msIntoSecond(now));
+}
+
+void test_a_pulse_that_stops_gives_way_to_the_reports() {
+  SecondClock c;
+  runWithPulse(c, 4);
+  // The reports carry on, the pulse does not.
+  for (uint32_t s = 4; s < 8; ++s) c.onReport(kOrigin + s * 1000 + kRealLag);
+  const uint32_t now = kOrigin + 7500;
+  TEST_ASSERT_TRUE(timing::PulseState::None == c.pulseState(now));
+  TEST_ASSERT_EQUAL_UINT32(450, c.msIntoSecond(now));
+  TEST_ASSERT_EQUAL_INT32(-1, c.reportLagMs());
+}
+
+void test_the_pulse_survives_the_millisecond_counter_wrapping() {
+  SecondClock c;
+  const uint32_t nearEnd = 0xFFFFFFFFu - 2500;
+  for (uint32_t s = 0; s < 5; ++s) {
+    c.onPulse(nearEnd + s * 1000);
+    c.onReport(nearEnd + s * 1000 + kRealLag);
+  }
+  // The last edges and reports lie past the wrap, the earlier ones before it.
+  const uint32_t now = nearEnd + 4300;
+  TEST_ASSERT_TRUE(c.precise(now));
+  TEST_ASSERT_EQUAL_UINT32(300, c.msIntoSecond(now));
+}
+
+// ---------------------------------------------------------------------------
 void test_slot_fires_once_per_second_inside_the_window() {
   SecondClock c;
   SlotTimer t;
@@ -212,26 +329,50 @@ void test_slot_does_not_fire_twice_when_the_phase_is_corrected() {
 }
 
 void test_the_windows_stay_inside_their_slots() {
-  // With the receiver's latency off by -60..+120 ms, every emission still has
-  // to fall inside its slot, including the few milliseconds it is on the air.
-  constexpr int early = -60, late = 120, air = 8;
+  // A frame due at `t` by this device's clock is on the air somewhere between
+  // `first` and `last` of the true second: the clock may be off either way,
+  // and the emission follows the moment it was due.
   using namespace timing;
+  const auto first = [](const Window& w) {
+    return int(w.begin) - kClockToleranceMs + kEmissionLeadMinMs;
+  };
+  const auto last = [](const Window& w) {
+    return int(w.deadline) + kClockToleranceMs + kEmissionEndMaxMs;
+  };
 
-  TEST_ASSERT_TRUE(kFlarmWindow.begin + early >= 400);
-  TEST_ASSERT_TRUE(kFlarmWindow.deadline + late + air <= 800);
+  // Slot 0, 400 to 800 ms.
+  TEST_ASSERT_TRUE(first(kFlarmWindow) >= 400);
+  TEST_ASSERT_TRUE(last(kFlarmWindow) <= 800);
+  TEST_ASSERT_TRUE(first(kAdslUpperWindow) >= 400);
+  TEST_ASSERT_TRUE(last(kAdslUpperWindow) <= 800);
 
-  TEST_ASSERT_TRUE(kAdslUpperWindow.begin + early >= 400);
-  TEST_ASSERT_TRUE(kAdslUpperWindow.deadline + late + air <= 800);
+  // Slot 1, 800 to 1200 ms.
+  TEST_ASSERT_TRUE(first(kAdslLowerWindow) >= 800);
+  TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1200);
 
-  TEST_ASSERT_TRUE(kAdslLowerWindow.begin + early >= 800);
-  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + late + air <= 1200);
+  // Every ADS-L frame also has to lie inside the Direct slot, 450 to 1000 ms.
+  // The low data rate channel has no other slot than that.
+  TEST_ASSERT_TRUE(first(kAdslUpperWindow) >= 450);
+  TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1000);
+  TEST_ASSERT_TRUE(first(kAdslLdrWindow) >= 450);
+  TEST_ASSERT_TRUE(last(kAdslLdrWindow) <= 1000);
 
-  // ADS-L frames also have to lie inside its Direct slot, 450 to 1000 ms.
-  TEST_ASSERT_TRUE(kAdslUpperWindow.begin + early >= 450);
-  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + late + air <= 1000);
+  // One radio: a frame that was due at the end of its window has let go of it
+  // before the next window opens,
+  TEST_ASSERT_TRUE(kFlarmWindow.end + kRadioBusyMaxMs <= kAdslUpperWindow.begin);
+  TEST_ASSERT_TRUE(kAdslUpperWindow.end + kRadioBusyMaxMs <= kAdslLdrWindow.begin);
+  TEST_ASSERT_TRUE(kAdslLdrWindow.end + kRadioBusyMaxMs <= kAdslLowerWindow.begin);
+  // and one that had to wait for the channel until its deadline still leaves
+  // the next one time before its own.
+  TEST_ASSERT_TRUE(kFlarmWindow.deadline + kRadioBusyMaxMs <= kAdslUpperWindow.deadline);
+  TEST_ASSERT_TRUE(kAdslUpperWindow.deadline + kRadioBusyMaxMs <= kAdslLdrWindow.deadline);
+  TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <= kAdslLowerWindow.deadline);
 
-  // The two frames that share slot 0 must not be due at the same moment.
-  TEST_ASSERT_TRUE(kFlarmWindow.end <= kAdslUpperWindow.begin);
+  // With the second known exactly only the emission's own timing counts.
+  TEST_ASSERT_TRUE(int(kAdslLowerWindowPrecise.begin) + kEmissionLeadMinMs >= 800);
+  TEST_ASSERT_TRUE(int(kAdslLowerWindowPrecise.deadline) + kEmissionEndMaxMs <= 1000);
+  TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <=
+                   kAdslLowerWindowPrecise.deadline);
   // And LoRa stays clear of all of them.
   TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
 }
@@ -250,6 +391,14 @@ int main() {
   RUN_TEST(test_sync_expires);
   RUN_TEST(test_history_is_dropped_after_a_gap);
   RUN_TEST(test_survives_the_millisecond_counter_wrapping);
+  RUN_TEST(test_without_a_pulse_the_reports_are_used);
+  RUN_TEST(test_a_steady_pulse_sets_the_phase);
+  RUN_TEST(test_a_pulse_needs_reports_as_well);
+  RUN_TEST(test_an_irregular_pulse_is_not_believed);
+  RUN_TEST(test_a_pulse_at_odds_with_the_reports_is_not_believed);
+  RUN_TEST(test_a_pulse_a_little_before_the_estimate_is_believed);
+  RUN_TEST(test_a_pulse_that_stops_gives_way_to_the_reports);
+  RUN_TEST(test_the_pulse_survives_the_millisecond_counter_wrapping);
   RUN_TEST(test_slot_fires_once_per_second_inside_the_window);
   RUN_TEST(test_slot_moment_varies_between_seconds);
   RUN_TEST(test_slot_is_skipped_when_the_radio_was_busy_too_long);

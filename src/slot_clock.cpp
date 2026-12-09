@@ -28,13 +28,44 @@ void SecondClock::onReport(uint32_t nowMs) {
     if (offset < earliest) earliest = offset;
   }
   refMs_ = estimate + uint32_t(earliest);
+
+  // With a steady pulse, how long this report took is no longer a guess.
+  const bool steady = pulseSeen_ && pulseSteady_ >= kPulsesToTrust &&
+                      (nowMs - pulseMs_) < kPulseTimeoutMs;
+  reportLagMs_ = steady ? int32_t((nowMs - pulseMs_) % 1000U) : -1;
+}
+
+void SecondClock::onPulse(uint32_t edgeMs) {
+  if (pulseSeen_) {
+    const uint32_t gap = edgeMs - pulseMs_;
+    const bool oneSecond = gap >= 1000U - kPulseToleranceMs && gap <= 1000U + kPulseToleranceMs;
+    if (!oneSecond)              pulseSteady_ = 0;
+    else if (pulseSteady_ < 255) ++pulseSteady_;
+  }
+  pulseMs_   = edgeMs;
+  pulseSeen_ = true;
 }
 
 bool SecondClock::synced(uint32_t nowMs) const {
   return count_ > 0 && (nowMs - lastMs_) < kSyncTimeoutMs;
 }
 
+PulseState SecondClock::pulseState(uint32_t nowMs) const {
+  if (!pulseSeen_ || (nowMs - pulseMs_) >= kPulseTimeoutMs) return PulseState::None;
+  if (pulseSteady_ < kPulsesToTrust || !synced(nowMs)) return PulseState::Rejected;
+
+  // How far the second the pulse marks lies from the one the reports imply,
+  // the short way round. Either may be the later of the two, and the
+  // subtraction has to be done from the later one to survive the millisecond
+  // counter wrapping.
+  uint32_t apart = (int32_t(pulseMs_ - refMs_) >= 0) ? (pulseMs_ - refMs_) % 1000U
+                                                     : (refMs_ - pulseMs_) % 1000U;
+  if (apart > 500U) apart = 1000U - apart;
+  return apart <= kPulseAgreementMs ? PulseState::InUse : PulseState::Rejected;
+}
+
 uint32_t SecondClock::msIntoSecond(uint32_t nowMs) const {
+  if (precise(nowMs)) return (nowMs - pulseMs_) % 1000U;
   return (nowMs - refMs_) % 1000U;
 }
 

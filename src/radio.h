@@ -2,7 +2,7 @@
 // ===========================================================================
 //  Transceiver
 // ---------------------------------------------------------------------------
-//  One radio serves all three protocols, so the modem is switched between LoRa
+//  One radio serves every protocol, so the modem is switched between LoRa
 //  and FSK many times a second. This class owns that state and takes finished
 //  frames from the protocol layer; it does not know how they were built, nor
 //  when they are due. Which chip it talks to, LR1110 or LR2021, is behind
@@ -18,7 +18,7 @@
 
 class Radio {
  public:
-  enum class Mode : uint8_t { None, Fanet, Flarm, Adsl };
+  enum class Mode : uint8_t { None, Fanet, Flarm, Adsl, AdslLdr };
 
   // What became of a frame.
   enum class Result : uint8_t {
@@ -48,6 +48,12 @@ class Radio {
   // caller is transmitting in.
   Result sendAdsl(const uint8_t* data, size_t len, bool upperChannel);
 
+  // ADS-L on its low data rate channel in the O-band, 869.525 MHz. Takes the
+  // same frame as sendAdsl() and wraps it as that channel wants it. Always at
+  // the chip's full power, which is what the channel is for, and outside the
+  // airtime account, which belongs to the other band.
+  Result sendAdslLdr(const uint8_t* data, size_t len);
+
   // After Result::Busy: how long to wait before trying again.
   uint32_t retryDelayMs() const { return retryMs_; }
 
@@ -70,8 +76,16 @@ class Radio {
   uint32_t fanetCount()  const { return fanetCount_; }
   uint32_t flarmCount()  const { return flarmCount_; }
   uint32_t adslCount()   const { return adslCount_; }
+  uint32_t ldrCount()    const { return ldrCount_; }
   uint32_t skippedCount() const { return skipped_; }   // frames over budget
   uint32_t busyCount()    const { return busy_; }      // channel found in use
+
+  // How the last frame spent its time, in microseconds: setting the modem up,
+  // listening, and the transmit call. The emission begins after the first two
+  // and ends a little before the third is over.
+  uint32_t lastSetupUs()  const { return setupUs_; }
+  uint32_t lastListenUs() const { return listenUs_; }
+  uint32_t lastTxUs()     const { return txUs_; }
 
  private:
   bool initChip();
@@ -79,6 +93,7 @@ class Radio {
   bool apply(Mode mode, float frequencyMhz);
   Result send(Mode mode, float frequencyMhz, const uint8_t* data, size_t len,
               uint32_t costUs, uint32_t reserveUs);
+  Result transmitNow(Mode mode, const uint8_t* data, size_t len, uint32_t& tookUs);
   bool channelClear();
   bool resumeReceive();
 
@@ -94,6 +109,7 @@ class Radio {
   uint32_t fanetCount_ = 0;
   uint32_t flarmCount_ = 0;
   uint32_t adslCount_  = 0;
+  uint32_t ldrCount_   = 0;
   Mode     rxMode_     = Mode::None;
   bool     receiving_  = false;
   int16_t  rssi_       = 0;
@@ -105,4 +121,7 @@ class Radio {
   uint32_t retryMs_    = 0;
   uint32_t skipped_    = 0;
   uint32_t busy_       = 0;
+  uint32_t setupUs_    = 0;
+  uint32_t listenUs_   = 0;
+  uint32_t txUs_       = 0;
 };

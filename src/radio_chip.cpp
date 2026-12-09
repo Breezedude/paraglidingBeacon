@@ -113,9 +113,9 @@ class Driver : public ChipDriver {
     if (s == RADIOLIB_ERR_NONE) s = chip_.setRxBandwidth(f.rxBandwidthKhz);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setPreambleLength(f.preambleBits);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setSyncWord(const_cast<uint8_t *>(f.syncWord), f.syncBytes);
-    if (s == RADIOLIB_ERR_NONE) s = chip_.setDataShaping(RADIOLIB_SHAPING_0_5);
+    if (s == RADIOLIB_ERR_NONE) s = chip_.setDataShaping(f.shaping);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setCRC(0);            // the checksum is part of the payload
-    if (s == RADIOLIB_ERR_NONE) s = chip_.setWhitening(false);  // Manchester is applied in software
+    if (s == RADIOLIB_ERR_NONE) s = chip_.setWhitening(false);  // any line coding is applied in software
     if (s == RADIOLIB_ERR_NONE) s = chip_.disableAddressFiltering();
 
     // Fixed length framing is mandatory, and this is easy to get wrong: in
@@ -125,7 +125,7 @@ class Driver : public ChipDriver {
     // transmitted frames against recordings from a receiving ground station.
     if (s == RADIOLIB_ERR_NONE) s = chip_.fixedPacketLengthMode(f.airBytes);
 
-    // Both channels lie well inside the band the image rejection was
+    // Every channel lies well inside the band the image rejection was
     // calibrated for when the chip was started, so that step is skipped here.
     if (s == RADIOLIB_ERR_NONE) s = chip_.setFrequency(f.frequencyMhz, true);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setOutputPower(power);
