@@ -21,7 +21,7 @@ It is firmware for the European 868 MHz band, and a hobby project: see
 - [What it does](#what-it-does)
 - [Which device](#which-device)
 - [Installing the firmware](#installing-the-firmware)
-- [Using it](#using-it): button, LED and sounds
+- [Using it](#using-it)
 - [Settings](#settings)
 - [Which protocols to switch on](#which-protocols-to-switch-on)
 - [Checking that it works](#checking-that-it-works)
@@ -485,3 +485,7 @@ Free for non-commercial use under
 needs a separate agreement; see [LICENSE.txt](LICENSE.txt).
 
 This is a hobby project, published in the hope that it is useful.
+
+If you like this project
+
+<a href='https://ko-fi.com/P5P41RYRWK' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi5.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
