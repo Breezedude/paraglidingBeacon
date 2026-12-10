@@ -76,8 +76,17 @@ The port is opened at 1200 baud, which sends the device into its bootloader,
 and the application is written from there. The settings survive. See
 [Diagnostic output](#diagnostic-output) for what the same port says afterwards.
 
-For a release, raise `FW_VERSION` in `src/config.h`, build `t1000e`, and attach
-both `.uf2` files from `.pio/build/t1000e/`, not those of the bench build. The configuration page is published separately, see
+For a release, raise `FW_VERSION` in `src/config.h`, commit, and push an
+annotated tag `V<version>` whose message is the release note:
+
+```bash
+git tag -a V0.5.2 -F notes.md
+git push github V0.5.2
+```
+
+GitHub then runs the host tests, builds `t1000e` and publishes the release
+with both `.uf2` files (`.github/workflows/release.yml`). Nothing is published
+if the tag and `FW_VERSION` differ, a test fails or the build does. The configuration page is published separately, see
 [Configuration page](#configuration-page).
 
 ### Project layout
