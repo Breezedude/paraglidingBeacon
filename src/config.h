@@ -26,7 +26,7 @@
 #define FANET_VENDOR_ID  0xBD
 
 // Firmware version, reported to configuration clients. Raise on every release.
-#define FW_VERSION       "0.5.0"
+#define FW_VERSION       "0.5.1"
 
 struct Config {
   uint8_t  version;
