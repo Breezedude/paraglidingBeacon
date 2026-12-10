@@ -1,0 +1,55 @@
+name: Release
+
+# Pushing a tag V<version> runs the host tests, builds the firmware and
+# publishes a release with the two firmware files. The text of the release is
+# the message of the tag, so the tag has to be an annotated one:
+#
+#   git tag -a V0.5.2 -F notes.md
+#   git push origin V0.5.2
+#
+# Nothing is published if the version in src/config.h is not the one in the
+# tag, if a test fails, or if the build does.
+
+on:
+  push:
+    tags: ['V*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PlatformIO
+        run: pip install platformio
+
+      - name: The version in the source is the one in the tag
+        run: |
+          version=$(sed -n 's/^#define FW_VERSION *"\(.*\)".*/\1/p' src/config.h)
+          echo "source: $version, tag: $GITHUB_REF_NAME"
+          test "V$version" = "$GITHUB_REF_NAME"
+
+      - name: Host tests
+        run: pio test -e native
+
+      - name: Build
+        run: pio run -e t1000e
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The checkout holds the tag without its message.
+          git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+          git tag -l --format='%(contents)' "$GITHUB_REF_NAME" > notes.md
+          gh release create "$GITHUB_REF_NAME" \
+            .pio/build/t1000e/firmware.uf2 \
+            .pio/build/t1000e/firmware-full.uf2 \
+            --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
