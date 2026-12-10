@@ -105,6 +105,7 @@ class SecondClock {
 
   void reset() {
     count_ = 0;
+    next_  = 0;
     pulseSeen_ = false;
     pulseSteady_ = 0;
     reportLagMs_ = -1;

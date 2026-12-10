@@ -58,7 +58,8 @@ bool geoidSeparation(const char* line, std::size_t len, float& metres) {
   }
   const double v = std::strtod(value, &end);
   // The geoid stays between -107 and +86 m everywhere on Earth.
-  if (end == value || *end != '\0' || v < -120.0 || v > 100.0) return false;
+  // Written so that "nan", which strtod reads as a number, fails as well.
+  if (end == value || *end != '\0' || !(v >= -120.0 && v <= 100.0)) return false;
   metres = float(v);
   return true;
 }

@@ -53,10 +53,25 @@ constexpr int32_t toMicroDegrees(double deg) {
 
 // Rounds a scaled coordinate towards the nearer grid point. Bit 6 of the
 // micro-degree value decides, which is the halfway mark of the 7 bit shift.
+// The shift rounds down, towards minus infinity, so the step to the nearer
+// point is upwards for negative values as well: south of the equator and west
+// of Greenwich a step downwards moved the position away by up to 2.8 m.
+// For the divisor 52 the rule is kept as it is, because it reproduces frames
+// recorded from real devices in the north-east; what it does elsewhere is not
+// known, and at 0.6 m a step it does not matter.
 constexpr int32_t roundCoarse(int32_t micro, int32_t divisor) {
-  const int32_t base = (divisor == 128) ? (micro >> 7) : (micro / divisor);
+  if (divisor == 128) return (micro >> 7) + ((micro & 0x40) ? 1 : 0);
   const int32_t bump = (micro & 0x40) ? (micro < 0 ? -1 : 1) : 0;
-  return base + bump;
+  return micro / divisor + bump;
+}
+
+// The track as a float may be a little outside 0 to 360, and a negative float
+// has no defined conversion to an unsigned integer.
+inline float wrapTrack(float degrees) {
+  if (!(degrees >= -720.0f && degrees <= 720.0f)) return 0.0f;      // also NaN
+  while (degrees < 0.0f)    degrees += 360.0f;
+  while (degrees >= 360.0f) degrees -= 360.0f;
+  return degrees;
 }
 
 // Pseudo floating point used by V7: `mantissa` bits of mantissa followed by
@@ -143,10 +158,16 @@ void buildV6(const State& s, uint8_t out[kPayloadBytes]) {
   const double   rad   = double(s.track) * 3.14159265358979323846 / 180.0;
   const int32_t  north = int32_t(int8_t(speed * std::cos(rad)));
   const int32_t  east  = int32_t(int8_t(speed * std::sin(rad)));
-  const int32_t  climb = int32_t(std::lround(s.climbRate * 10.0f)) >> shift;
+  // Ten bits, signed. What does not fit would not be cut off but wrap round
+  // into a climb of the opposite sign.
+  int32_t climb = int32_t(std::lround(s.climbRate * 10.0f)) >> shift;
+  if (climb >  511) climb =  511;
+  if (climb < -512) climb = -512;
 
+  // Thirteen bits. Without the limit, 9000 m went out as 808 m.
   int32_t altitude = int32_t(std::lround(s.altitude));
-  if (altitude < 0) altitude = 0;
+  if (altitude < 0)    altitude = 0;
+  if (altitude > 8191) altitude = 8191;
 
   std::memset(out, 0, kPayloadBytes);
   BitWriter w(out, kPayloadBytes);
@@ -199,7 +220,12 @@ void buildV7(const State& s, uint8_t out[kPayloadBytes]) {
   int32_t altitude = int32_t(std::lround(s.altitude)) + 1000;
   if (altitude < 0) altitude = 0;
 
-  unsigned degrees = unsigned(std::fabs(s.latitude));
+  // The divisor for the longitude follows from the latitude, and a receiver
+  // only has the latitude as it was sent. Taken from the exact one here, the
+  // two disagreed within a metre of every whole degree, and the longitude
+  // came out some twenty kilometres away.
+  const int32_t latSent = roundCoarse(lat, 52);
+  unsigned degrees = unsigned(std::fabs(double(latSent) * 52.0 / 1e7));
   if (degrees > 89) degrees = 89;
   const int32_t lonDivisor = (degrees < 14) ? 52 : kLonDivisor[degrees - 14];
 
@@ -225,12 +251,12 @@ void buildV7(const State& s, uint8_t out[kPayloadBytes]) {
   w.skip(1);
   w.put(compressUnsigned(uint32_t(altitude), 12, 1), 13);
 
-  w.put(uint32_t(roundCoarse(lat, 52)) & 0xFFFFFu, 20);
+  w.put(uint32_t(latSent) & 0xFFFFFu, 20);
   w.put(uint32_t(lon / lonDivisor) & 0xFFFFFu, 20);
   w.skip(9);                                    // turn rate, not derived
   w.put(compressUnsigned(uint32_t(std::lround(s.groundSpeed * 10.0f)), 8, 2), 10);
   w.put(compressSigned(int32_t(std::lround(s.climbRate * 10.0f)), 6, 2), 9);
-  w.put(uint32_t(s.track * 2.0f) & 0x3FFu, 10);
+  w.put(uint32_t(wrapTrack(s.track) * 2.0f) % 720u, 10);
   w.put(s.airborne ? 2u : 1u, 2);               // 1 on the ground, 2 in the air
 
   w.put(0x1D, 6);                               // horizontal accuracy, ~10 m

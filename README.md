@@ -166,8 +166,9 @@ In short: **amber means waiting, green flashes mean working.**
 - **After half an hour without movement it switches itself off.** The time is
   adjustable. An X1 without motion sensor goes by its barometer and the
   satellite speed, which may miss slow, level movement.
-- **The settings page has to be allowed once** with a press on the button. A
-  browser you allowed connects without asking from then on.
+- **The settings page has to be allowed once** with a press on the button,
+  within ten seconds; a low double tone says that the time is up. A browser
+  you allowed connects without asking from then on.
 - **Vario tones only sound in flight**, and for a minute after switching them
   on, so that you can try them by raising the device.
 
@@ -188,6 +189,8 @@ German.
   [Which protocols to switch on](#which-protocols-to-switch-on). **Online
   visibility** says whether tracking sites may show you; it is part of the
   FANET signal
+- **FANET position every**, **Send FANET name every** — how often FANET sends.
+  FLARM and ADS-L always send once a second
 - **Listen before talk** — on by default, and best left on
 - **Identifiers** — normally nothing to change, see
   [Your address](#your-address)
@@ -228,6 +231,9 @@ If in doubt: **FANET and FLARM**.
 - **More protocols cost room on the band**, which matters when a hundred pilots
   at one launch all send everything, and a little battery. ADS-L LDR takes the
   most.
+- **Airtime is limited by law.** With FANET, FLARM and ADS-L all on, a FANET
+  position every two seconds fits. Every second does not: FANET is then sent
+  less often than set, and the settings page says so.
 - **Leave Listen before talk on.** Without it the law allows less airtime:
   FLARM and ADS-L then use nearly all of it, and FANET, the one with your name,
   is sent only rarely.

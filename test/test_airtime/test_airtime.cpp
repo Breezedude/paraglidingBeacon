@@ -144,6 +144,83 @@ void test_switching_to_the_stricter_rule_clips() {
 
 // ---- the pause per frequency ---------------------------------------------------
 
+// ---------------------------------------------------------------------------
+//  What a flight looks like to the account: FLARM and ADS-L once a second,
+//  FANET giving way to two seconds' worth of them, as radio.cpp does it.
+//  Returns how many of the FANET frames that were due went out.
+// ---------------------------------------------------------------------------
+namespace {
+
+struct FlightResult { unsigned fanetDue, fanetSent, slottedSkipped; };
+
+FlightResult fly(const Rule& rule, uint32_t fanetEveryMs, unsigned minutes,
+                 uint32_t flarmBookedUs, uint32_t adslBookedUs, uint32_t fanetBookedUs) {
+  const uint32_t flarmUs = fskUs(52, 8, 8, 100000);       // what is admitted on
+  const uint32_t adslUs  = fskUs(48, 8, 8, 100000);
+  const uint32_t fanetUs = loraUs(15, 7, 250000, 5, 12);
+  const uint32_t reserve = 2 * (flarmUs + adslUs);
+
+  Budget budget;
+  budget.setRule(rule, 0);
+  FlightResult r{};
+  uint32_t fanetDueAt = 0;
+  for (uint32_t s = 0; s < minutes * 60U; ++s) {
+    const uint32_t t = s * 1000U;
+    if (t >= fanetDueAt) {                      // stays due until it went out
+      if (fanetDueAt == t) ++r.fanetDue;
+      if (budget.affordable(t + 100, fanetUs, reserve)) {
+        budget.charge(t + 100, fanetBookedUs);
+        ++r.fanetSent;
+        fanetDueAt = t + fanetEveryMs;
+      }
+    }
+    if (budget.affordable(t + 500, flarmUs)) budget.charge(t + 500, flarmBookedUs);
+    else ++r.slottedSkipped;
+    if (budget.affordable(t + 650, adslUs)) budget.charge(t + 650, adslBookedUs);
+    else ++r.slottedSkipped;
+  }
+  return r;
+}
+
+}  // namespace
+
+// The default while flying, FANET every two seconds beside FLARM and ADS-L,
+// fits the polite limit for as long as the flight lasts.
+void test_three_protocols_fit_for_a_whole_flight() {
+  const uint32_t flarmUs = fskUs(52, 8, 8, 100000);
+  const uint32_t adslUs  = fskUs(48, 8, 8, 100000);
+  const uint32_t fanetUs = loraUs(15, 7, 250000, 5, 12);
+
+  const FlightResult r = fly(kPolite, 2000, 240, flarmUs, adslUs, fanetUs);
+  TEST_ASSERT_EQUAL_UINT32(0, r.slottedSkipped);
+  TEST_ASSERT_EQUAL_UINT32(240 * 30, r.fanetSent);
+}
+
+// Booked at how long the driver's transmit call takes, 13 ms for the short
+// frames and 30 ms for FANET as measured on a T1000-E, the same flight does
+// not fit: this is what the firmware did, and why FANET went quiet.
+void test_booking_the_call_instead_of_the_frame_starves_fanet() {
+  const FlightResult r = fly(kPolite, 2000, 60, 13000, 13000, 30000);
+  // The first ten minutes go out from what the account starts with.
+  TEST_ASSERT_TRUE(r.fanetSent < 400);
+  TEST_ASSERT_TRUE(r.slottedSkipped > 100);
+}
+
+// FANET once a second beside the other two is more than the limit allows.
+// FANET gives way: about two frames in three seconds, and nothing else lost.
+void test_fanet_every_second_beside_the_others_is_thinned_out() {
+  const uint32_t flarmUs = fskUs(52, 8, 8, 100000);
+  const uint32_t adslUs  = fskUs(48, 8, 8, 100000);
+  const uint32_t fanetUs = loraUs(15, 7, 250000, 5, 12);
+
+  const FlightResult r = fly(kPolite, 1000, 120, flarmUs, adslUs, fanetUs);
+  TEST_ASSERT_EQUAL_UINT32(0, r.slottedSkipped);
+  // The second hour, when what the account started with is long gone.
+  const FlightResult first = fly(kPolite, 1000, 60, flarmUs, adslUs, fanetUs);
+  const unsigned secondHour = r.fanetSent - first.fanetSent;
+  TEST_ASSERT_TRUE(secondHour > 2000 && secondHour < 2400);   // of 3600 wanted
+}
+
 void test_off_time() {
   OffTime off;
   TEST_ASSERT_EQUAL_UINT32(0, off.waitMs(500, 0));
@@ -180,6 +257,9 @@ int main() {
   RUN_TEST(test_holds_across_the_millis_wrap);
   RUN_TEST(test_the_budget_is_used_not_just_respected);
   RUN_TEST(test_switching_to_the_stricter_rule_clips);
+  RUN_TEST(test_three_protocols_fit_for_a_whole_flight);
+  RUN_TEST(test_booking_the_call_instead_of_the_frame_starves_fanet);
+  RUN_TEST(test_fanet_every_second_beside_the_others_is_thinned_out);
   RUN_TEST(test_off_time);
   RUN_TEST(test_off_time_across_the_wrap);
   return UNITY_END();

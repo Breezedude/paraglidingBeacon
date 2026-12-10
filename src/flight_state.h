@@ -51,6 +51,11 @@ constexpr uint32_t kLandingMs = 45000;
 // switched on in the air, or minutes before a launch, is not held back.
 constexpr uint32_t kAltitudeSettleMs = 60000;
 
+// Evidence is counted in time, so it has to be continuous: two readings this
+// far apart are two moments, not a stretch. Without the limit, one fast
+// reading before a gap in reception and one after it made a takeoff.
+constexpr uint32_t kMaxReadingGapMs = 3000;
+
 class Detector {
  public:
   // One step per position report. Speed and climb are in m/s, altitude in
@@ -70,6 +75,7 @@ class Detector {
   uint32_t sinceMs_     = 0;      // when the current evidence streak began
   bool     streakAir_   = false;  // what the streak is evidence for
   bool     haveStreak_  = false;
+  uint32_t lastMs_      = 0;      // when the last reading came
   bool     haveFirst_   = false;  // a reading since the start or the last reset
   uint32_t firstMs_     = 0;      // when that reading came
   float    altMin_      = 0.0f;

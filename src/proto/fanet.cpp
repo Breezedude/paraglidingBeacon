@@ -171,8 +171,17 @@ bool decodeFrame(const uint8_t* data, std::size_t len, Report& out) {
   const uint8_t vendor   = data[1];
   const uint16_t device  = uint16_t(uint16_t(data[2]) | (uint16_t(data[3]) << 8));
 
+  // The extended header byte says what else comes before the payload: the
+  // address a frame is meant for, three bytes, and a signature, four. Skipping
+  // only the byte itself read that address as the start of the position.
   std::size_t offset = kHeaderBytes;
-  if (extended) ++offset;            // optional extended header byte
+  if (extended) {
+    if (len <= kHeaderBytes) return false;
+    const uint8_t ext = data[kHeaderBytes];
+    ++offset;
+    if (ext & 0x20u) offset += 3;    // unicast: destination address
+    if (ext & 0x10u) offset += 4;    // signature
+  }
   if (offset > len) return false;
 
   const uint8_t*    body      = data + offset;
@@ -239,29 +248,37 @@ bool decodeFrame(const uint8_t* data, std::size_t len, Report& out) {
         at += 6;
       }
 
-      // Optional values follow in descending flag order.
-      if ((flags & 0x40u) && bodyBytes >= at + 1) {
+      // Optional values follow in descending flag order. A frame that ends
+      // inside one of them ends there: reading on would take the bytes of
+      // the missing value for the next one.
+      bool whole = w.hasPosition;
+      const auto has = [&](uint8_t flag, std::size_t bytes) {
+        if (!(flags & flag) || !whole) return false;
+        whole = bodyBytes >= at + bytes;
+        return whole;
+      };
+      if (has(0x40u, 1)) {
         w.temperature    = float(int8_t(body[at++])) / 2.0f;
         w.hasTemperature = true;
       }
-      if ((flags & 0x20u) && bodyBytes >= at + 3) {
+      if (has(0x20u, 3)) {
         w.windDir   = float(body[at]) * 360.0f / 256.0f;
         w.windSpeed = expandScaled(body[at + 1], 0.2f);
         w.windGust  = expandScaled(body[at + 2], 0.2f);
         w.hasWind   = true;
         at += 3;
       }
-      if ((flags & 0x10u) && bodyBytes >= at + 1) {
+      if (has(0x10u, 1)) {
         w.humidity    = float(body[at++]) * 0.4f;
         w.hasHumidity = true;
       }
-      if ((flags & 0x08u) && bodyBytes >= at + 2) {
+      if (has(0x08u, 2)) {
         const uint16_t raw = uint16_t(uint16_t(body[at]) | (uint16_t(body[at + 1]) << 8));
         w.pressure    = 430.0f + float(raw) / 10.0f;
         w.hasPressure = true;
         at += 2;
       }
-      if ((flags & 0x02u) && bodyBytes >= at + 1) {
+      if (has(0x02u, 1)) {
         w.battery    = uint8_t((body[at++] & 0x0Fu) * 100u / 15u);
         w.hasBattery = true;
       }
@@ -282,6 +299,10 @@ bool decodeFrame(const uint8_t* data, std::size_t len, Report& out) {
       // enumeration.
       t.aircraft    = AircraftType::Unknown;
       t.hasVelocity = false;
+      // No altitude either. Left at its default, a walker was reported at sea
+      // level, a kilometre or two below whoever looked.
+      t.hasAltitude = false;
+      t.hasClimb    = false;
       out.kind      = ReportKind::Traffic;
       return true;
     }

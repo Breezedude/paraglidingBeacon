@@ -144,6 +144,9 @@ void Radio::setTxPower(int8_t txPower) {
 bool Radio::initChip() {
   chipUp_ = false;
   mode_   = Mode::None;
+  // A chip that is being reset is not listening, whatever it did before.
+  // Left set, poll() went on waiting for a frame that could not come.
+  receiving_ = false;
 
   if (!chip_) return false;
   status_ = chip_->begin(kFanet, power_, kTcxoVoltage);
@@ -263,10 +266,16 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
   const Result r = transmitNow(mode, data, len, tookUs);
   if (r == Result::Busy) return r;
 
-  // Booked whether or not the radio reported success, and at the longer of
-  // estimate and measurement, which includes the time it took to start.
+  // Booked whether or not the radio reported success, at the time the frame
+  // is on the air, which is known exactly: preamble, sync word and payload at
+  // the bit rate. Not at how long the transmit call took. That was the rule
+  // here once, to be on the safe side, until the call was measured: 13 ms for
+  // a frame of 5 ms, the rest being bus transfers before and after. Booked
+  // that way, FLARM and ADS-L alone came to more than the account refills,
+  // and after some ten minutes of flight FANET all but stopped.
+  (void)tookUs;
   const uint32_t endMs = millis();
-  budget_.charge(endMs, tookUs > costUs ? tookUs : costUs);
+  budget_.charge(endMs, costUs);
   offTime_.transmitted(endMs, channel);
   return r;
 }
@@ -325,6 +334,7 @@ Radio::Result Radio::sendFlarm(const uint8_t* data, size_t len) {
 }
 
 Radio::Result Radio::sendAdsl(const uint8_t* data, size_t len, bool upperChannel) {
+  if (len != proto::ads_l::kFrameBytes) return Result::Failed;
   uint8_t air[kAdslAirBytes];
   proto::manchesterEncode(data, len, air);
   const Result r = send(Mode::Adsl, upperChannel ? kUpperChannel : kLowerChannel,

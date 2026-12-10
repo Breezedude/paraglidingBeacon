@@ -163,6 +163,17 @@ void test_repeated_timestamp_carries_nothing() {
   TEST_ASSERT_FALSE(f.update(at(47.0, 12.0, 1000.0f, 1000)));
 }
 
+// After 49 days the millisecond counter starts again at zero. A fix after
+// that is newer than the one before it, not older.
+void test_the_millisecond_counter_wrapping_is_an_ordinary_step() {
+  Filter f;
+  f.update(at(47.0, 12.0, 1000.0f, 0xFFFFFE00u));
+  TEST_ASSERT_TRUE(f.update(at(47.0, 12.0, 1000.0f, 0xFFFFFF00u)));
+  TEST_ASSERT_TRUE(f.update(at(47.0, 12.0, 1001.0f, 0x00000100u)));     // 512 ms on
+  TEST_ASSERT_TRUE(f.update(at(47.0, 12.0, 1002.0f, 0x00000400u)));
+  TEST_ASSERT_FLOAT_WITHIN(2.0f, 1001.0f, f.position().altitude);
+}
+
 // ---------------------------------------------------------------------------
 extern "C" void setUp() {}
 extern "C" void tearDown() {}
@@ -182,5 +193,6 @@ int main() {
   RUN_TEST(test_heading_follows_once_moving);
   RUN_TEST(test_reset_forgets_everything);
   RUN_TEST(test_repeated_timestamp_carries_nothing);
+  RUN_TEST(test_the_millisecond_counter_wrapping_is_an_ordinary_step);
   return UNITY_END();
 }

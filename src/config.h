@@ -49,8 +49,8 @@ struct Config {
   bool     adslOn;
   bool     adslLdrOn;    // ADS-L on the O-band low data rate channel as well
   bool     anyAddr;      // testing: take addresses of other manufacturers too
-  uint16_t trackMs;      // tracking interval
-  uint16_t nameMs;       // name interval
+  uint16_t trackMs;      // tracking interval, at most a minute
+  uint32_t nameMs;       // name interval, up to 2000 s: does not fit 16 bits
   int8_t   txPower;      // dBm
   bool     lbt;          // listen before talk, see airtime.h
   bool     vario;        // vario tones on the buzzer

@@ -55,6 +55,7 @@ TinyGPSPlus gps;
 
 uint32_t lastTrackingMs = 0;
 uint32_t lastNameMs     = 0;
+bool     nameSent       = false;   // since switching on
 uint32_t lastStatusMs   = 0;
 uint32_t lastMotionMs   = 0;
 uint32_t txFlashMs      = 0;
@@ -197,6 +198,7 @@ uint32_t lastSubSecondFixMs = 0;
 // Assembles complete NMEA sentences so they can be forwarded intact.
 char    nmeaLine[100];
 uint8_t nmeaLen = 0;
+bool    nmeaTooLong = false;   // the line being read did not fit and is dropped
 
 uint8_t lowVoltageStrikes = 0;
 bool    lastFrameWasV7    = false;
@@ -754,7 +756,18 @@ int     gnssAckResult   = -1;
 
 // Bringing the receiver up takes about two seconds of mostly waiting, so it
 // is stepped from the main loop instead of holding up the start.
-enum class GnssPhase : uint8_t { Off, PowerUp, WakePulse, Settle, LockSleep, Setup, Running };
+enum class GnssPhase : uint8_t {
+  Off, PowerUp, WakePulse, Settle, LockSleep, Setup, Running, PowerDown
+};
+
+// A receiver that runs sends sentences all the time, with a fix or without.
+// One that has sent nothing for this long has stopped, and nothing but taking
+// its supply away brings it back. Without this the device sat there with a
+// dead receiver until somebody switched it off and on.
+constexpr uint32_t kGnssSilenceMs   = 10000;
+constexpr uint32_t kGnssPowerDownMs = 500;
+uint32_t lastGnssByteMs = 0;
+uint16_t gnssRestarts   = 0;
 
 GnssPhase gnssPhase   = GnssPhase::Off;
 uint32_t  gnssPhaseMs = 0;
@@ -813,6 +826,7 @@ void gnssStart() {
   }
 
   driveOutput(board().gnssEnable, HIGH);
+  lastGnssByteMs = millis();
   gnssEnter(GnssPhase::PowerUp);
 }
 
@@ -868,6 +882,24 @@ void gnssTick() {
       gnssPhaseMs = millis();
       break;
     }
+
+    case GnssPhase::Running:
+      if (millis() - lastGnssByteMs < kGnssSilenceMs) break;
+      ++gnssRestarts;
+      debugLine("gnss silent, supply off and on (%u)", unsigned(gnssRestarts));
+      digitalWrite(board().gnssEnable, LOW);
+      gnssEnter(GnssPhase::PowerDown);
+      break;
+
+    case GnssPhase::PowerDown:
+      if (elapsed < kGnssPowerDownMs) break;
+      for (int8_t &r : gnssSetupResult) r = kGnssNoAnswer;
+      for (uint8_t &n : gnssSetupSent) n = 0;
+      gnssSetupTried = 0;
+      digitalWrite(board().gnssEnable, HIGH);
+      lastGnssByteMs = millis();
+      gnssEnter(GnssPhase::PowerUp);
+      break;
 
     default:
       break;
@@ -972,11 +1004,21 @@ void pollPps() {
 void pollGnss() {
   pollPps();
   uint16_t budget = 512;
+  if (Serial1.available()) lastGnssByteMs = millis();
   while (Serial1.available() && budget--) {
     const char c = char(Serial1.read());
     gps.encode(c);
 
+    // A line that does not fit is dropped whole. Cut off, it would be passed
+    // on without its line end, and the rest of it would be read as the start
+    // of a sentence of its own.
     if (nmeaLen < sizeof(nmeaLine) - 3) nmeaLine[nmeaLen++] = c;
+    else                                nmeaTooLong = true;
+    if (c == '\n' && nmeaTooLong) {
+      nmeaTooLong = false;
+      nmeaLen     = 0;
+      continue;
+    }
     if (c == '\n') {
       // $xxGSV,<total>,<msg>,<inview>,... : the view count is repeated in every
       // message of a group, so it is recorded once per group (msg == 1).
@@ -1033,8 +1075,6 @@ void pollGnss() {
       // GNSS stream exceeds what the BLE link can carry and would starve the
       // responses.
       if ((gga || rmc) && firstOfSecond) bleWriteNmea(nmeaLine, nmeaLen);
-      nmeaLen = 0;
-    } else if (nmeaLen >= sizeof(nmeaLine) - 3) {
       nmeaLen = 0;
     }
   }
@@ -1108,8 +1148,10 @@ void sendFanet() {
   // so a resting pilot stays visible without flooding the band.
   const bool trackingDue = (now - lastTrackingMs) >=
       (motionActive() ? uint32_t(cfg.trackMs) : kIdleTrackingMs);
+  // The first one as soon as there is a position: counted from switching on,
+  // a pilot with a long interval would stay nameless for that long.
   const bool nameDue = cfg.nameMs && cfg.pilot[0] &&
-                       (now - lastNameMs) >= cfg.nameMs;
+                       (!nameSent || (now - lastNameMs) >= cfg.nameMs);
   if (!trackingDue && !nameDue) return;
 
   // LoRa has no slots of its own, but the radio is shared: a frame started at
@@ -1155,7 +1197,7 @@ void sendFanet() {
   // Over budget, the frame stays due and is tried again in a later second.
   if (r == Radio::Result::NoBudget) return;
 
-  if (nameDue) lastNameMs = now;
+  if (nameDue) { lastNameMs = now; nameSent = true; }
   else         lastTrackingMs = now;
   if (r == Radio::Result::Sent) flashTx();
 }
@@ -1200,11 +1242,22 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
   }
 }
 
+// How old the receiver's last report may be for its time to be the current
+// second: reports come at least once a second, and the frame goes out 0.5 to
+// 0.6 s into it.
+constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
+
 void sendFlarm() {
   if (!cfg.flarmOn || !radio.ready() || !haveFix()) return;
   // The frame is keyed on the time of transmission, so a wrong clock is as
   // useless to a receiver as a wrong position.
   if (!gps.date.isValid() || !gps.time.isValid()) return;
+
+  // That time is the one of the receiver's last report. A fix counts as live
+  // for some seconds after it, but a frame keyed with the time of a report
+  // that is more than a second old says the wrong second, and nobody can
+  // read it. No frame is better than that one.
+  if (millis() - lastFixMs > kFlarmMaxReportAgeMs) return;
 
   // Once per second, at a random moment inside the first slot. Receivers are
   // on this frequency only for that part of the second.
@@ -2013,6 +2066,10 @@ void onAuthPrompt() {
   melodyAskPairing();
 }
 
+// Nobody pressed the button in time. The tone says that the request is gone
+// and a press means what it usually means again.
+void onAuthExpired() { melodyRefuse(); }
+
 void onConfigChanged() {
   // Switched on from the page: the same trial as with the button.
   if (cfg.vario != varioApplied) {
@@ -2070,7 +2127,7 @@ void debugStatus() {
   const uint32_t now = millis();
   const gnss::Position& fix = gnssFilter.position();
   debugLine("st fix %d sat %u/%u hdop %.1f ghz %u sync %d pps %u air %d moving %d bat %.2f "
-            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu",
+            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu airtime %ld",
             haveFix(), gps.satellites.isValid() ? unsigned(gps.satellites.value()) : 0U,
             unsigned(satsInView()), gps.hdop.isValid() ? gps.hdop.hdop() : 0.0,
             (lastSubSecondFixMs && now - lastSubSecondFixMs < 5000) ? 4U : 1U,
@@ -2079,7 +2136,20 @@ void debugStatus() {
             double(fix.altitude), double(fix.groundSpeed), double(fix.climbRate),
             (unsigned long)radio.fanetCount(), (unsigned long)radio.flarmCount(),
             (unsigned long)radio.adslCount(), (unsigned long)radio.ldrCount(),
-            (unsigned long)radio.skippedCount(), (unsigned long)radio.busyCount());
+            (unsigned long)radio.skippedCount(), (unsigned long)radio.busyCount(),
+            (long)radio.airtimeLeftMs());
+}
+
+// A radio that did not start is asked again every ten seconds. It used to be
+// asked once: a chip that was slow at that one moment left the beacon silent
+// until it was switched off and on, with nothing to show for it.
+void retryRadio() {
+  static uint32_t lastTryMs = 0;
+  if (radio.ready() || millis() - lastTryMs < 10000) return;
+  lastTryMs = millis();
+  const bool ok = radio.begin(cfg.txPower);
+  radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
+  debugLine("radio start tried again: %s (status %d)", ok ? "ok" : "failed", radio.lastStatus());
 }
 
 #if BENCH_KEYS
@@ -2271,6 +2341,7 @@ void setup() {
   bleSetStatusProvider(fillStatus);
   bleSetConfigChangedCb(onConfigChanged);
   bleSetAuthPromptCb(onAuthPrompt);
+  bleSetAuthExpiredCb(onAuthExpired);
   bleSetReplayCb(replayReceptions);
   bleSetBeepCb(onBeepRequest);
   bleSetForceAirCb(onForceAir);
@@ -2313,6 +2384,7 @@ void loop() {
     bleSendStatus();
     debugStatus();
     checkAutoOff();
+    retryRadio();
 
     // Changes are written once they have settled rather than only at the end
     // of the session, and the result is reported so a failure is visible in

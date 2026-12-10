@@ -10,6 +10,7 @@ using namespace Adafruit_LittleFS_Namespace;
 #define CFG_PATH     "/config.json"
 #define CFG_TMP_PATH "/config.new"
 #define POWER_PATH   "/power"
+#define POWER_TMP_PATH "/power.new"
 
 Config cfg;
 
@@ -259,10 +260,17 @@ bool cfgApplyJson(JsonObjectConst o) {
 }
 
 // ---------------------------------------------------------------------------
+static bool configReadsBack(const char *path);
+
 bool cfgLoad() {
   InternalFS.begin();
   File f(InternalFS);
-  if (!f.open(CFG_PATH, FILE_O_READ)) {
+  // A save that was cut short after its new file was complete but before it
+  // had taken the place of the old one: the new file is the configuration.
+  if (!f.open(CFG_PATH, FILE_O_READ) && configReadsBack(CFG_TMP_PATH)) {
+    InternalFS.rename(CFG_TMP_PATH, CFG_PATH);
+  }
+  if (!f.isOpen() && !f.open(CFG_PATH, FILE_O_READ)) {
     // No configuration means this firmware has not run on the device before,
     // and whatever the file system holds belongs to its predecessor. It is 28
     // KB in all, so what another firmware left behind can be enough to make
@@ -360,10 +368,15 @@ bool cfgSave() {
     return false;
   }
 
-  InternalFS.remove(CFG_PATH);
+  // Renaming onto the old file replaces it in one step. Removing the old one
+  // first, as this did, left a moment with no configuration at all, and a
+  // start in that moment found none and cleared the file system.
   if (!InternalFS.rename(CFG_TMP_PATH, CFG_PATH)) {
-    Serial.println("config: rename failed");
-    return false;
+    InternalFS.remove(CFG_PATH);
+    if (!InternalFS.rename(CFG_TMP_PATH, CFG_PATH)) {
+      Serial.println("config: rename failed");
+      return false;
+    }
   }
 
   s_dirty = false;
@@ -398,12 +411,18 @@ bool cfgPowerIntent() {
 void cfgSetPowerIntent(bool on) {
   if (cfgPowerIntent() == on) return;
 
-  // Removed first: writing appends rather than replacing.
-  InternalFS.remove(POWER_PATH);
+  // Written beside the old file and moved onto it, like the configuration.
+  // A missing file reads as "on", so removing the old one first left a
+  // moment in which a reset would have switched the device on by itself.
+  InternalFS.remove(POWER_TMP_PATH);
   File f(InternalFS);
-  if (f.open(POWER_PATH, FILE_O_WRITE)) {
+  if (f.open(POWER_TMP_PATH, FILE_O_WRITE)) {
     f.write(uint8_t(on ? '1' : '0'));
     f.close();
+    if (!InternalFS.rename(POWER_TMP_PATH, POWER_PATH)) {
+      InternalFS.remove(POWER_PATH);
+      InternalFS.rename(POWER_TMP_PATH, POWER_PATH);
+    }
   }
   s_powerIntent = on ? 1 : 0;
 }
@@ -436,5 +455,9 @@ void cfgMarkDirty() {
 CfgSaveResult cfgSaveIfSettled() {
   if (!s_dirty) return CfgSaveResult::None;
   if (millis() - s_dirtyMs < kSaveDelayMs) return CfgSaveResult::None;
-  return cfgSave() ? CfgSaveResult::Ok : CfgSaveResult::Failed;
+  if (cfgSave()) return CfgSaveResult::Ok;
+  // Tried again after the same wait, not on every call: a write that fails
+  // blocks for a while each time, and it would fail every second.
+  s_dirtyMs = millis();
+  return CfgSaveResult::Failed;
 }

@@ -162,6 +162,19 @@ void test_takeoff_after_a_walk_to_launch() {
   TEST_ASSERT_TRUE(feed(d, t, 8, 9.0f, 1.0f, 1200.0f) == State::Airborne);
 }
 
+// One fast reading before a gap in reception and one after it are two
+// moments, not six seconds of flying.
+void test_two_readings_across_a_gap_are_not_a_takeoff() {
+  Detector d;
+  uint32_t t = 100000;
+  TEST_ASSERT_TRUE(d.update(t, 10.0f, 0.0f, 1000.0f) == State::Ground);
+  t += 6000;
+  TEST_ASSERT_TRUE(d.update(t, 10.0f, 0.0f, 1000.0f) == State::Ground);
+  // From there on it takes the usual five seconds.
+  TEST_ASSERT_TRUE(feed(d, t, 4, 10.0f, 0.0f, 1000.0f) == State::Ground);
+  TEST_ASSERT_TRUE(feed(d, t, 2, 10.0f, 0.0f, 1000.0f) == State::Airborne);
+}
+
 void test_reset_keeps_the_state_but_drops_the_evidence() {
   Detector d;
   uint32_t t = 0;
@@ -228,6 +241,7 @@ int main() {
   RUN_TEST(test_landing_is_recognised_once_it_lasts);
   RUN_TEST(test_a_moment_of_slow_flight_does_not_land_the_aircraft);
   RUN_TEST(test_takeoff_after_a_walk_to_launch);
+  RUN_TEST(test_two_readings_across_a_gap_are_not_a_takeoff);
   RUN_TEST(test_reset_keeps_the_state_but_drops_the_evidence);
   RUN_TEST(test_ground_frame_layout);
   RUN_TEST(test_ground_frame_without_online_tracking);

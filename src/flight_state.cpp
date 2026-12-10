@@ -24,7 +24,10 @@ State Detector::update(uint32_t nowMs, float groundSpeed, float climbRate, float
   if (!haveFirst_) {
     haveFirst_ = true;
     firstMs_   = nowMs;
+  } else if (nowMs - lastMs_ > kMaxReadingGapMs) {
+    haveStreak_ = false;
   }
+  lastMs_ = nowMs;
   const bool altitudeSettled = nowMs - firstMs_ >= kAltitudeSettleMs;
 
   // Either being fast or moving vertically counts as flying. They are taken

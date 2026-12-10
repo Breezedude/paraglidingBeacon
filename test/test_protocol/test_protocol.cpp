@@ -573,6 +573,77 @@ void roundTrip(flarm::Format fmt) {
 void test_flarm_v6_round_trip() { roundTrip(flarm::Format::V6); }
 void test_flarm_v7_round_trip() { roundTrip(flarm::Format::V7); }
 
+// What a receiver a kilometre away makes of a frame.
+bool decodeNearby(const flarm::State& s, flarm::Format fmt, Traffic& t) {
+  uint8_t frame[flarm::kFrameBytes] = {};
+  flarm::buildFrame(s, fmt, frame);
+  flarm::Reference ref;
+  ref.latitude   = s.latitude + 0.01;
+  ref.longitude  = s.longitude - 0.01;
+  ref.utcSeconds = s.utcSeconds;
+  return flarm::decodeFrame(frame, ref, t);
+}
+
+// The older format has thirteen bits for the altitude and ten for the climb.
+// What does not fit has to stop at the limit, not wrap round.
+void test_flarm_v6_values_stop_at_their_limits() {
+  auto s = sampleState();
+  s.altitude  = 9000.0f;
+  s.climbRate = -55.0f;
+  Traffic t;
+  TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V6, t));
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 8191.0f, t.altitude);     // was 808 m
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, -51.2f, t.climbRate);     // was +47.4 m/s
+
+  s.climbRate = 60.0f;
+  TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V6, t));
+  TEST_ASSERT_FLOAT_WITHIN(0.2f, 51.1f, t.climbRate);      // was negative
+}
+
+// Sender and receiver have to pick the same divisor for the longitude, also
+// a step north of a whole degree, where the latitude as sent lies south of it.
+void test_flarm_v7_longitude_at_a_whole_degree() {
+  for (double lat : {48.0000010, 45.0000010, 47.9999990, 46.0000000}) {
+    auto s = sampleState();
+    s.latitude  = lat;
+    s.longitude = 11.0;
+    Traffic t;
+    TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V7, t));
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, s.longitude, t.longitude);   // was 20 km off
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, s.latitude, t.latitude);
+  }
+}
+
+// West of Greenwich and south of the equator the coordinates are negative.
+// Rounding has to go to the nearer grid point there as well: 128 units of
+// 1e-7 degrees a step, so at most 64 away.
+void test_flarm_v6_rounds_to_the_nearer_point_in_the_west_and_south() {
+  const double places[][2] = {{43.5123456, -5.1234567}, {51.4712345, -0.4543219},
+                              {-33.1234567, -70.6543211}, {47.8912900, 12.1941600}};
+  for (const auto& p : places) {
+    auto s = sampleState();
+    s.latitude  = p[0];
+    s.longitude = p[1];
+    Traffic t;
+    TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V6, t));
+    TEST_ASSERT_DOUBLE_WITHIN(66e-7, s.latitude, t.latitude);
+    TEST_ASSERT_DOUBLE_WITHIN(66e-7, s.longitude, t.longitude);
+  }
+}
+
+// A track that is not inside 0 to 360 wraps, in both formats.
+void test_flarm_track_outside_the_circle_wraps() {
+  auto s = sampleState();
+  s.groundSpeed = 15.0f;
+  Traffic t;
+  s.track = 360.0f;
+  TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V7, t));
+  TEST_ASSERT_TRUE(t.track < 1.0f);
+  s.track = -0.5f;
+  TEST_ASSERT_TRUE(decodeNearby(s, flarm::Format::V7, t));
+  TEST_ASSERT_FLOAT_WITHIN(1.0f, 359.5f, t.track);
+}
+
 void test_flarm_decode_rejects_a_corrupted_frame() {
   const auto s = sampleState();
   uint8_t frame[flarm::kFrameBytes] = {};
@@ -699,6 +770,13 @@ void test_geoid_separation() {
   std::strcpy(line, "$GNGGA,131159.000,,,,,0,00,99.9,,M,,M,,");   // no fix
   const size_t empty = nmea::finish(line, sizeof(line), std::strlen(line));
   TEST_ASSERT_FALSE(nmea::geoidSeparation(line, empty, geoid));
+
+  // "nan" reads as a number, and one that is neither too small nor too big.
+  std::strcpy(line, "$GNGGA,131159.000,4753.47740,N,01211.64960,E,1,12,0.8,517.3,M,nan,M,,");
+  const size_t odd = nmea::finish(line, sizeof(line), std::strlen(line));
+  geoid = 1.0f;
+  TEST_ASSERT_FALSE(nmea::geoidSeparation(line, odd, geoid));
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, geoid);
 }
 
 void test_flarm_decode_needs_the_right_time() {
@@ -761,6 +839,80 @@ void test_fanet_tracking_round_trip() {
   TEST_ASSERT_FLOAT_WITHIN(0.3f, s.climbRate, t.climbRate);
   TEST_ASSERT_FLOAT_WITHIN(2.0f, s.track, t.track);
   TEST_ASSERT_EQUAL_UINT8(uint8_t(AircraftType::Paraglider), uint8_t(t.aircraft));
+}
+
+// On the ground FANET sends a position and nothing else. No altitude: taken
+// as zero, a walker is shown far below whoever looks.
+void test_fanet_ground_tracking_has_no_altitude() {
+  const fanet::Identity id{0xBD, 0x0B58};
+  uint8_t frame[fanet::kGroundBytes];
+  const size_t len = fanet::buildGround(id, 47.89129, 12.19416, fanet::Ground::Walking,
+                                        true, frame);
+  Report r;
+  TEST_ASSERT_TRUE(fanet::decodeFrame(frame, len, r));
+  TEST_ASSERT_EQUAL(int(ReportKind::Traffic), int(r.kind));
+  TEST_ASSERT_TRUE(r.traffic.hasPosition);
+  TEST_ASSERT_FALSE(r.traffic.hasAltitude);
+  TEST_ASSERT_FALSE(r.traffic.hasClimb);
+  TEST_ASSERT_FALSE(r.traffic.hasVelocity);
+
+  nmea::Own own;
+  own.latitude = r.traffic.latitude; own.longitude = r.traffic.longitude;
+  own.altitude = 1500.0f; own.valid = true;
+  char line[128];
+  const size_t n = nmea::buildTraffic(line, sizeof(line), r.traffic, own);
+  TEST_ASSERT_TRUE(n > 0);
+  TEST_ASSERT_EQUAL_STRING_LEN("$PFLAA,0,0,0,,", line, 14);      // was -1500
+}
+
+// The extended header can put an address and a signature in front of the
+// payload. Both have to be stepped over to find the position.
+void test_fanet_extended_header_is_stepped_over() {
+  const fanet::Identity id{0x11, 0x0001};
+  fanet::State s;
+  s.latitude = 47.5; s.longitude = 11.5; s.altitude = 1200.0f;
+  uint8_t plain[fanet::kTrackingBytes];
+  const size_t len = fanet::buildTracking(id, s, plain);
+
+  for (uint8_t ext : {0x00, 0x20, 0x10, 0x30}) {
+    uint8_t frame[40];
+    size_t n = 0;
+    for (size_t i = 0; i < fanet::kHeaderBytes; ++i) frame[n++] = plain[i];
+    frame[0] |= 0x80u;
+    frame[n++] = ext;
+    if (ext & 0x20u) { frame[n++] = 0xBD; frame[n++] = 0x58; frame[n++] = 0x0B; }
+    if (ext & 0x10u) { for (int i = 0; i < 4; ++i) frame[n++] = 0xA5; }
+    for (size_t i = fanet::kHeaderBytes; i < len; ++i) frame[n++] = plain[i];
+
+    Report r;
+    TEST_ASSERT_TRUE(fanet::decodeFrame(frame, n, r));
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, 47.5, r.traffic.latitude);
+    TEST_ASSERT_DOUBLE_WITHIN(0.0001, 11.5, r.traffic.longitude);
+    TEST_ASSERT_FLOAT_WITHIN(1.0f, 1200.0f, r.traffic.altitude);
+  }
+
+  // An extended frame that ends before its payload is no frame.
+  uint8_t cut[] = {uint8_t(plain[0] | 0x80u), plain[1], plain[2], plain[3], 0x20, 0xBD};
+  Report r;
+  TEST_ASSERT_FALSE(fanet::decodeFrame(cut, sizeof(cut), r));
+}
+
+// A weather frame that ends inside one of its values ends there. Reading on
+// took the rest of the wind for the pressure.
+void test_fanet_weather_cut_short_stops_at_the_cut() {
+  const uint8_t frame[] = {
+      0x04, 0xBD, 0x0B, 0x08,
+      0x7A,                                     // temp, wind, hum, baro, soc
+      0x2B, 0x2C, 0x43, 0x9A, 0x1D, 0x0B,       // position
+      0x2A,                                     // temperature
+      0x40, 0x32};                              // wind, one byte short
+  Report r;
+  TEST_ASSERT_TRUE(fanet::decodeFrame(frame, sizeof(frame), r));
+  TEST_ASSERT_TRUE(r.weather.hasTemperature);
+  TEST_ASSERT_FALSE(r.weather.hasWind);
+  TEST_ASSERT_FALSE(r.weather.hasHumidity);
+  TEST_ASSERT_FALSE(r.weather.hasPressure);
+  TEST_ASSERT_FALSE(r.weather.hasBattery);
 }
 
 void test_fanet_weather_decode() {
@@ -945,6 +1097,10 @@ int main(int, char**) {
   RUN_TEST(test_manchester_decode_is_the_inverse_of_encode);
   RUN_TEST(test_flarm_v6_round_trip);
   RUN_TEST(test_flarm_v7_round_trip);
+  RUN_TEST(test_flarm_v6_values_stop_at_their_limits);
+  RUN_TEST(test_flarm_v7_longitude_at_a_whole_degree);
+  RUN_TEST(test_flarm_v6_rounds_to_the_nearer_point_in_the_west_and_south);
+  RUN_TEST(test_flarm_track_outside_the_circle_wraps);
   RUN_TEST(test_flarm_decode_rejects_a_corrupted_frame);
   RUN_TEST(test_flarm_decode_needs_the_right_time);
   RUN_TEST(test_flarm_decodes_recorded_frames);
@@ -954,6 +1110,9 @@ int main(int, char**) {
   RUN_TEST(test_geoid_separation);
   RUN_TEST(test_fanet_tracking_round_trip);
   RUN_TEST(test_fanet_weather_decode);
+  RUN_TEST(test_fanet_ground_tracking_has_no_altitude);
+  RUN_TEST(test_fanet_extended_header_is_stepped_over);
+  RUN_TEST(test_fanet_weather_cut_short_stops_at_the_cut);
   RUN_TEST(test_fanet_name_decode);
   RUN_TEST(test_nmea_status_sentence);
   RUN_TEST(test_nmea_status_reports_no_fix);

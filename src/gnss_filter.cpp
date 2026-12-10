@@ -82,10 +82,12 @@ bool Filter::update(const Fix& fix) {
     return true;
   }
 
-  // Time only ever moves forward here. A step of zero carries no new
-  // information and a step backwards means the clock wrapped, which is a
-  // reason to start over rather than to divide by it.
-  if (fix.timeMs <= lastMs_) {
+  // Time only ever moves forward here, and a step of zero carries no new
+  // information. Taken as a difference, so that the millisecond counter
+  // wrapping after 49 days is an ordinary step: compared directly, every fix
+  // after the wrap counted as older than the last one before it, and the
+  // position froze while it went on being sent.
+  if (int32_t(fix.timeMs - lastMs_) <= 0) {
     ++rejected_;
     return false;
   }

@@ -41,7 +41,16 @@ constexpr uint16_t kAdvFastSeconds = 30;
 // How long a client waits for the button, and how often it is told that it
 // is waiting. Repeated rather than sent once, so a missed notification does
 // not leave the client guessing.
-constexpr uint32_t kAuthTimeoutMs = 30000;
+// While a request waits, a press on the button means "let it in" and nothing
+// else. Ten seconds, so that a request nobody answers does not hold the button
+// for long. A new one may follow at once: whoever was too slow asks again.
+constexpr uint32_t kAuthTimeoutMs = 10000;
+constexpr uint8_t  kMaxAuthFailures = 5;
+
+// How many commands one pass of the main loop takes from a client. Whoever
+// sends faster than that waits; nobody gets to keep the loop from the radio.
+// One at a time for a client that has not been let in.
+constexpr unsigned kLinesPerPass = 8;
 constexpr uint32_t kAuthNoticeMs  = 1500;
 
 constexpr size_t  kNonceLength = 16;
@@ -74,6 +83,7 @@ BeepCb          s_beep       = nullptr;
 ForceAirCb      s_forceAir   = nullptr;
 ReplayCb        s_replay     = nullptr;
 AuthPromptCb    s_authPrompt = nullptr;
+AuthPromptCb    s_authExpired = nullptr;
 
 // The device's own Bluetooth address in hex. A client files its key under it.
 char s_deviceId[2 * kAddressLength + 1] = "";
@@ -96,6 +106,7 @@ struct Link {
   bool     open           = false;        // has shown a key, the session is live
   bool     paramsAsked    = false;
   bool     haveNonce      = false;
+  uint8_t  authFailures   = 0;            // wrong answers on this connection
   uint8_t  nonce[kNonceLength];
   uint32_t connectedMs    = 0;
   uint32_t pendingSinceMs = 0;
@@ -338,6 +349,14 @@ void handleLocked(uint16_t handle, Link &link, JsonDocument &in) {
     const bool ok = answersChallenge(link, in["mac"] | "");
     link.haveNonce = false;               // a number is good for one answer
     if (!ok) {
+      // Every wrong answer costs a new random number, and drawing those can
+      // take a fifth of a second each once the pool is empty. A client that
+      // keeps guessing is let go rather than fed.
+      if (++link.authFailures >= kMaxAuthFailures) {
+        BLEConnection *conn = Bluefruit.Connection(handle);
+        if (conn) conn->disconnect();
+        return;
+      }
       sendChallenge(handle, link);
       return;
     }
@@ -564,15 +583,22 @@ void handleLine(uint16_t handle, Link &link, char *text) {
 }
 
 void readCommands(uint16_t handle, Link &link) {
-  int byte;
+  int      byte;
+  unsigned lines = 0;
   while ((byte = link.rx.pop()) >= 0) {
     if (byte == '\r' || byte == '\n') {
-      if (link.lineLength && !link.lineOverflow) {
-        link.line[link.lineLength] = '\0';
-        handleLine(handle, link, link.line);
-      }
+      const bool run = link.lineLength && !link.lineOverflow;
+      if (run) link.line[link.lineLength] = '\0';
       link.lineLength   = 0;
       link.lineOverflow = false;
+      if (!run) continue;
+
+      handleLine(handle, link, link.line);
+      // A command may take a while, a tone for one. If the client went and
+      // another took its place meanwhile, what is left in the buffer is not
+      // from the one that was let in.
+      if (!link.up || link.generation != link.seenGeneration) return;
+      if (++lines >= (link.open ? kLinesPerPass : 1U)) return;
     } else if (link.lineLength < sizeof(link.line) - 1) {
       link.line[link.lineLength++] = char(byte);
     } else {
@@ -591,6 +617,7 @@ void openLink(Link &link) {
   link.open           = false;
   link.paramsAsked    = false;
   link.haveNonce      = false;
+  link.authFailures   = 0;
   link.connectedMs    = millis();
   link.notifySent     = 0;
   link.lineLength     = 0;
@@ -636,6 +663,7 @@ void keepAdvertising() {
 
 // ---------------------------------------------------------------------------
 void bleSetAuthPromptCb(AuthPromptCb fn)       { s_authPrompt = fn; }
+void bleSetAuthExpiredCb(AuthPromptCb fn)      { s_authExpired = fn; }
 void bleSetStatusProvider(StatusProvider fn)   { s_status = fn; }
 void bleSetConfigChangedCb(ConfigChangedCb fn) { s_cfgCb = fn; }
 void bleSetBeepCb(BeepCb fn)                   { s_beep = fn; }
@@ -664,20 +692,27 @@ void blePoll() {
 
     readCommands(h, link);
 
+    // The time as it is now, not as it was when this pass began: the commands
+    // just read set their own marks, and a mark later than the time it is
+    // measured against makes a difference of 49 days. A request to be let in
+    // was dropped as timed out the moment it arrived, one time in several.
+    const uint32_t after = millis();
     if (link.pending) {
-      if (now - link.noticeMs >= kAuthNoticeMs) {
-        link.noticeMs = now;
+      if (after - link.noticeMs >= kAuthNoticeMs) {
+        link.noticeMs = after;
         sendWaiting(h, link);
       }
       // A client that is never confirmed does not get to hold the link open.
-      if (now - link.pendingSinceMs > kAuthTimeoutMs) {
+      if (after - link.pendingSinceMs > kAuthTimeoutMs) {
         link.pending = false;
         BLEConnection *conn = Bluefruit.Connection(h);
         if (conn) conn->disconnect();
+        // Said out loud: from here on the button is the owner's again.
+        if (s_authExpired && !bleAuthPending()) s_authExpired();
       }
     }
 
-    if (!link.paramsAsked && now - link.connectedMs > kParamDelayMs) {
+    if (!link.paramsAsked && after - link.connectedMs > kParamDelayMs) {
       link.paramsAsked = true;
       requestSlowerInterval(h);
     }

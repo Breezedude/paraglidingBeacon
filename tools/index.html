@@ -354,6 +354,7 @@
       </div>
       <div class=chiprow><span class=k data-i18n=sending></span><span class=chips id=txChips></span></div>
       <div class=chiprow><span class=k data-i18n=receiving></span><span class=chips id=rxChips></span></div>
+      <p class=note id=airNote data-i18n=airNote style="margin:.5rem .95rem 0" hidden></p>
     </section>
 
     <details class=card id=rxBox>
@@ -411,7 +412,7 @@
         <div class=ctl><label><input id=lbt type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class=row>
-        <div class=lb><b data-i18n=positionEvery></b></div>
+        <div class=lb><b data-i18n=positionEvery></b><small data-i18n=positionHint></small></div>
         <div class=ctl><input id=trackS class=w-num type=number min=1 max=60 step=.5><em>s</em></div>
       </div>
       <div class=row>
@@ -570,7 +571,7 @@ const TEXT = {
     connect: 'Beacon verbinden',
     confirmTitle: 'Am Gerät bestätigen',
     confirmText: 'Dieses Gerät ist dem Beacon noch nicht bekannt. Drücke am Beacon <b>kurz die Taste</b>, um die Verbindung zu erlauben.',
-    confirmNote: 'Solange das nicht passiert, gibt der Beacon weder Einstellungen noch Position heraus.',
+    confirmNote: 'Dafür bleiben 10 Sekunden. Solange das nicht passiert, gibt der Beacon weder Einstellungen noch Position heraus.',
     secStatus: 'Status', secSettings: 'Einstellungen',
     satellites: 'Satelliten', battery: 'Akku', idleFor: 'Keine Bewegung seit',
     position: 'Position', coordinates: 'Koordinaten',
@@ -585,7 +586,9 @@ const TEXT = {
     ldrHint: 'dieselben Daten auf 869,5 MHz mit voller Leistung; experimentell',
     onlineHint: 'Deine Trackingdaten dürfen im Web angezeigt werden',
     lbt: 'Vor dem Senden lauschen', lbtHint: 'erlaubt mehr Sendezeit; aus: höchstens 1 %, FANET dann seltener',
-    positionEvery: 'Position alle', txPower: 'Sendeleistung',
+    positionEvery: 'FANET-Position alle', txPower: 'Sendeleistung',
+    positionHint: 'FLARM und ADS-L senden immer einmal pro Sekunde',
+    airNote: 'Sendezeit-Limit erreicht: FANET wird gerade seltener gesendet als eingestellt. Abhilfe: FANET-Position seltener senden oder ein Protokoll abschalten.',
     receive: 'Empfangen', rxEnable: 'Empfang aktivieren',
     rxHint: 'läuft dauerhaft und kostet spürbar Akku',
     protocol: 'Protokoll', protocolHint: 'nur eines gleichzeitig möglich',
@@ -609,7 +612,7 @@ const TEXT = {
     badAdslAny: 'ADS-L: 0 oder eine gültige Adresse',
     device: 'Gerät', sounds: 'Signaltöne',
     vario: 'Vario-Töne', varioHint: 'im Flug; auch per Doppeltipp', autoOff: 'Auto-Aus ohne Bewegung', zeroOff: '0 = aus',
-    cutoff: 'Abschaltspannung', nameEvery: 'Name senden alle', zeroNever: '0 = nie',
+    cutoff: 'Abschaltspannung', nameEvery: 'FANET-Name senden alle', zeroNever: '0 = nie',
     gpsStandby: 'GPS-Standby', gpsStandbyHint: 'schnellerer Start, etwas Akku im Ruhezustand',
     fwNote1: 'Das Gerät startet in den Bootloader und erscheint als USB-Laufwerk. Dort <b>firmware.uf2</b> hineinkopieren – danach startet es von selbst neu.',
     fwNote2: 'Ohne USB-Kabel ist das ungefährlich: der Bootloader wartet etwa 3 Sekunden auf eine USB-Verbindung und startet dann wieder normal.',
@@ -643,7 +646,7 @@ const TEXT = {
     connect: 'Connect beacon',
     confirmTitle: 'Confirm on the device',
     confirmText: 'The beacon does not know this device yet. <b>Press its button briefly</b> to allow the connection.',
-    confirmNote: 'Until then the beacon gives out neither settings nor position.',
+    confirmNote: 'You have 10 seconds. Until then the beacon gives out neither settings nor position.',
     secStatus: 'Status', secSettings: 'Settings',
     satellites: 'Satellites', battery: 'Battery', idleFor: 'No movement for',
     position: 'Position', coordinates: 'Coordinates',
@@ -658,7 +661,9 @@ const TEXT = {
     ldrHint: 'the same data on 869.5 MHz at full power; experimental',
     onlineHint: 'Your tracking data may be shown on the web',
     lbt: 'Listen before talk', lbtHint: 'allows more airtime; off: at most 1 %, FANET less often',
-    positionEvery: 'Position every', txPower: 'Transmit power',
+    positionEvery: 'FANET position every', txPower: 'Transmit power',
+    positionHint: 'FLARM and ADS-L always send once a second',
+    airNote: 'Airtime limit reached: FANET is being sent less often than set. To avoid it, send the FANET position less often or switch a protocol off.',
     receive: 'Receive', rxEnable: 'Enable reception',
     rxHint: 'runs continuously and noticeably drains the battery',
     protocol: 'Protocol', protocolHint: 'only one at a time',
@@ -682,7 +687,7 @@ const TEXT = {
     badAdslAny: 'ADS-L: 0 or a valid address',
     device: 'Device', sounds: 'Sounds',
     vario: 'Vario tones', varioHint: 'in flight; also by double tap', autoOff: 'Auto-off without movement', zeroOff: '0 = off',
-    cutoff: 'Cut-off voltage', nameEvery: 'Send name every', zeroNever: '0 = never',
+    cutoff: 'Cut-off voltage', nameEvery: 'Send FANET name every', zeroNever: '0 = never',
     gpsStandby: 'GPS standby', gpsStandbyHint: 'faster start, a little battery while off',
     fwNote1: 'The device restarts into the bootloader and appears as a USB drive. Copy <b>firmware.uf2</b> onto it – it then restarts by itself.',
     fwNote2: 'Without a USB cable this is harmless: the bootloader waits about 3 seconds for a USB connection and then starts normally again.',
@@ -963,6 +968,8 @@ function setConnected(on, name){
     keyTried = pairAsked = false;
     lastStatus = null;
     $('dbgAir').checked = false;
+    skipSeen = null; skipAt = 0;
+    $('airNote').hidden = true;
     rxSeen.clear();
     renderReceptions();
   }
@@ -1167,6 +1174,7 @@ function showClock(m){
              : ''));
 }
 
+let skipSeen = null, skipAt = 0;
 function showStatus(m){
   lastStatus = m;
   showClock(m);
@@ -1201,6 +1209,14 @@ function showStatus(m){
                 Math.abs(ownPos.lat - m.lat) > 1e-5 || Math.abs(ownPos.lon - m.lon) > 1e-5;
   ownPos = havePos ? { lat: Number(m.lat), lon: Number(m.lon) } : null;
   if (moved && rxSeen.size && $('rxBox').open) renderReceptions();
+
+  // The device counts every frame its airtime account held back. A count that
+  // has gone up lately means the limit is being hit now.
+  if (m.skip !== undefined){
+    if (skipSeen !== null && m.skip > skipSeen) skipAt = Date.now();
+    skipSeen = m.skip;
+    $('airNote').hidden = !(skipAt && Date.now() - skipAt < 15000);
+  }
 
   // Transmit and receive on separate rows, so which is which needs no reading.
   $('txChips').innerHTML = chip('FANET', !!cfgNow.fanet, m.tx) +

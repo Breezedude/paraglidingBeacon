@@ -400,7 +400,7 @@ refuse a second one while the first is in the air.
 | `adslTable` | ADS-L address mapping table: `5` ICAO, `7` OGN (default), `8` FANET; with `anyAddr` also `6` FLARM |
 | `anyAddr` | testing: addresses of other manufacturers are taken as well, see below. Stored |
 | `gnssVrtc` | keep the GNSS backup supply on while the device is off, so the receiver keeps its clock and satellite data and the next fix is quick |
-| `trackMs`, `nameMs` | transmission intervals |
+| `trackMs`, `nameMs` | FANET intervals: position, 1 to 60 s, and name, up to 2000 s, `0` never. FLARM and ADS-L always send once a second |
 | `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band). Does not apply to `ldr` |
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
 | `vario` | vario tones on the buzzer, see [Vario](#vario) |
@@ -521,8 +521,10 @@ client                                   device
   with its HMAC-SHA-256 under the key, so a recorded session holds nothing
   that could be replayed. A nonce is good for one answer.
 - While a client waits for the button, the LED alternates green and red and a
-  two-tone figure plays that is deliberately unlike the fix melodies. Thirty
-  seconds without a press drops the connection.
+  two-tone figure plays that is deliberately unlike the fix melodies. Ten
+  seconds without a press drop the connection, with a low double tone to say
+  so. While a request waits, a press means "let it in" and nothing else, which
+  is why the wait is short. A new request may follow at once.
 - The press is acted on as it goes down, not on release, with a click at once.
   The key is sent before it is written to flash, which takes a good part of a
   second; were that write lost, the client would only be asked for the button
@@ -839,6 +841,11 @@ Until the receiver knows the time, its fixes are not on the quarter seconds
 (`.012`, `.262`, ...). None of them is on the full second then, so the clock
 for the transmit slots stays unsynchronised, which is right: the time is not
 known yet either.
+
+A receiver that runs sends sentences all the time, with a fix or without. If
+nothing arrives for ten seconds its supply is taken away for half a second and
+the start sequence runs again (`gnss silent` on the USB port). Not tried on a
+device: no receiver has gone silent here yet.
 
 What remains outside the firmware's reach is the antenna: a small one, in a
 case that also holds a transmitter. A cold start, after the backup supply was
@@ -1330,7 +1337,7 @@ Then lines, each led by the millisecond counter at the moment it was written:
 |---|---|
 | `gga 140604.250` | a position sentence is complete, with the fix time it carries; `rmc` likewise |
 | `tx flarm7 sent at 473 took 42 radio 0 setup 8789 listen 9766 air 12695` | a transmission: what, the outcome (`sent`, `busy`, `nobudget`, `FAILED`), where in the second it was due by the device's own clock, how long the radio was occupied in ms, the radio's status code, and in microseconds the time to set the modem up, to listen, and in the transmit call |
-| `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/17/17/17 skip 0 busy 0` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, and the counters for FANET, FLARM, ADS-L and ADS-L LDR |
+| `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/17/17/17 skip 0 busy 0 airtime 9000` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, the counters for FANET, FLARM, ADS-L and ADS-L LDR, the frames held back and the busy channels, and what the airtime account holds in milliseconds |
 | `gnss setup 066:0 ...` | the receiver's answers once the settings are through |
 
 All of the above is output. A release build takes nothing from the port:
@@ -1376,6 +1383,8 @@ Both chips sit behind `ChipDriver` in `radio_chip.h`; `Radio` only sees that.
 The LR2021 is reached the same way as the LR1110, except that RadioLib keeps
 its packet type command private rather than protected, so the subclass sends
 the raw command. Its receiver has no 234 kHz setting and uses 238 kHz.
+
+A radio that does not start is tried again every ten seconds.
 
 FSK settings are sent afresh before every FLARM and ADS-L frame rather than
 only when the mode changes. A run of frames on one configuration was once seen
@@ -1521,9 +1530,14 @@ host tests in `test/test_airtime` drive the account with a sender that takes
 every chance it gets, for hours and across the millisecond counter wrapping,
 and check the worst hour.
 
-A frame is admitted on its computed time on air (`airtime::loraUs`,
-`airtime::fskUs`) and booked at the longer of that and the measured time the
-transmit call took, which includes starting the transmitter.
+A frame is admitted on, and booked at, its computed time on air
+(`airtime::loraUs`, `airtime::fskUs`): preamble, sync word and payload at the
+bit rate, which is exact. Up to 0.5.1 it was booked at the longer of that and
+the time the driver's transmit call took, to be on the safe side. Measured,
+that call takes 13 ms for a frame of 5 ms and 30 ms for a FANET frame of 25,
+the rest being bus transfers. Booked that way FLARM and ADS-L alone came to
+26 ms a second against a refill of 25, and after some ten minutes of flight
+with all three FANET all but stopped. `test/test_airtime` flies both cases.
 
 | Frame | Time on air |
 |---|---|
@@ -1548,7 +1562,11 @@ What that means in practice, while moving:
 |---|---|---|
 | FANET, every 2 s | every 2 s | about every 2.8 s |
 | FANET, every 1 s | nearly every second | about every 2.8 s |
-| FANET every 2 s, FLARM, ADS-L | all as set | FLARM and ADS-L most seconds, FANET hardly at all |
+| FANET every 2 s, FLARM, ADS-L | all as set | FLARM and ADS-L most seconds, FANET not at all once the first minutes are over |
+| FANET every 1 s, FLARM, ADS-L | FLARM and ADS-L as set, FANET about every 1.4 s | as above |
+
+The status field `skip` counts the frames the account held back, and the page
+says so beside the counters while it is going up.
 
 Lying still, every protocol drops to one frame in ten seconds, which fits
 either way.
@@ -1812,6 +1830,16 @@ would need protocol version 1, which Issue 1 receivers cannot read.
   not been heard in flight.
 - The magnetometer is not calibrated; the heading in `$PCPROBE` is only as good
   as the board's magnetic environment allows.
+- The I2C driver of the core waits for the end of a transfer without a limit.
+  `i2c::busFree()` refuses to start one while a line is held low, which covers
+  a part that hangs the bus for good; one that lets go and then stops in the
+  middle of a later transfer still stalls the device until the watchdog.
+- Backlog: the clock inside the sensor fusion is a 32 bit float that stops
+  advancing after about three days without a restart (only with an IMU).
+  UltraBeep has the same; to be fixed there and taken over.
+- Backlog: positions on both sides of the date line, 180 degrees east and
+  west, are not brought together, in the GNSS filter, in the relative
+  positions for `$PFLAA`, and in the FLARM decoder. No concern in Europe.
 - Planned: ADS-B reception on the MeshTracker X1, as a fourth protocol to
   receive. The LR2021 can demodulate 1090 MHz in its OOK mode, outside the
   frequency range its data sheet specifies, through an antenna tuned for

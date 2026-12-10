@@ -1,6 +1,8 @@
 #include "accel.h"
 #include <Wire.h>
 
+#include "i2c_bus.h"
+
 Accel accel;
 
 #define QMA6100P_ADDR   0x12     // AD0 tied low
@@ -21,6 +23,7 @@ Accel accel;
 
 // ---------------------------------------------------------------------------
 static bool wr(uint8_t reg, uint8_t val) {
+  if (!i2c::busFree()) return false;
   Wire.beginTransmission(QMA6100P_ADDR);
   Wire.write(reg);
   Wire.write(val);
@@ -28,6 +31,7 @@ static bool wr(uint8_t reg, uint8_t val) {
 }
 
 static bool rd(uint8_t reg, uint8_t *buf, uint8_t len) {
+  if (!i2c::busFree()) return false;
   Wire.beginTransmission(QMA6100P_ADDR);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return false;

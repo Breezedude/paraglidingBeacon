@@ -87,6 +87,10 @@ class Radio {
   uint32_t lastListenUs() const { return listenUs_; }
   uint32_t lastTxUs()     const { return txUs_; }
 
+  // What the airtime account holds, in milliseconds of time on air. Full is
+  // 3000 without listening first and 9000 with it; FANET waits when it is low.
+  int32_t  airtimeLeftMs() { return int32_t(budget_.levelUs(millis()) / 1000); }
+
  private:
   bool initChip();
   bool select(Mode mode, float frequencyMhz);

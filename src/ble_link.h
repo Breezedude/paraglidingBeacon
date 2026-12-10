@@ -42,7 +42,7 @@
 //    {"r":"err","cmd":"<cmd>","msg":"..."}
 //
 //  Events, sent without being asked for:
-//    {"r":"auth","ok":false,"wait":true}   waiting for the button
+//    {"r":"auth","ok":false,"wait":true}   waiting for the button, ten seconds
 //    {"r":"auth","ok":true[,"key":"<hex>"]} let in; the key only when new
 //    {"r":"status",...}               once a second
 //    {"r":"traffic"|"weather"|"name",...}
@@ -145,6 +145,9 @@ bool bleAuthConfirm();
 // Called when a client asks for a key, so the device can ask for attention.
 typedef void (*AuthPromptCb)();
 void bleSetAuthPromptCb(AuthPromptCb fn);
+
+// Called when a request to be let in ran out without a press on the button.
+void bleSetAuthExpiredCb(AuthPromptCb fn);
 
 using StatusProvider = void (*)(LiveStatus &);
 void bleSetStatusProvider(StatusProvider fn);
