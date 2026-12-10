@@ -97,6 +97,7 @@ src/
   radio_chip.*      LR1110 and LR2021 behind one interface
   radio.*           modem switching, transmission, reception
   slot_clock.*      UTC second estimate and transmit slot timing
+  identity.h        which addresses the device may be given
   airtime.*         time on air, the airtime account, the pause per frequency
   gnss_filter.*     plausibility check and smoothing of the own position
   flight_state.*    walking or flying
@@ -330,6 +331,7 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 {"cmd":"status"}                       live status, once
 {"cmd":"beep","vol":60}                preview tone, changes nothing
 {"cmd":"air","on":true}                transmit as if flying, not stored
+{"cmd":"resetId"}                      the device's own address back, answers with cfg
 {"cmd":"reboot"}
 {"cmd":"bootloader"}                   enter the UF2 bootloader
 ```
@@ -337,9 +339,10 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 Replies:
 
 ```json
-{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"caps":["fanet","flarm","adsl","ldr","rx","vario"]}
+{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"addr":12389208,"caps":["fanet","flarm","adsl","ldr","idreset","anyaddr","rx","vario"]}
 {"r":"cfg","cfg":{...}}
 {"r":"ok","cmd":"set"}
+{"r":"ok","cmd":"set","refused":true}  an address was not allowed and kept its value; a cfg follows
 {"r":"err","cmd":"set","msg":"missing cfg"}
 ```
 
@@ -367,6 +370,7 @@ does not repeat it every second:
 | `radio` | radio initialised |
 | `board` | `T1000-E` or `X1` |
 | `flash` | external flash in bytes, `0` if it did not answer |
+| `addr` | the address the device has by itself, as a number; what `resetId` goes back to |
 | `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu` and `mag` when those sensors were found. The page shows the ADS-L LDR switch only for `ldr` |
 
 The rules that let either side grow without breaking the other: unknown
@@ -393,7 +397,8 @@ refuse a second one while the first is in the air.
 | `rxOn` | listen for other aircraft; off leaves the receiver idle |
 | `rxProto` | protocol to listen for: `0` FLARM, `1` FANET, `2` ADS-L |
 | `adslAddr` | ADS-L device address (24 bit), `0` derives it from the FLARM identity |
-| `adslTable` | ADS-L address mapping table, six bits: `5` ICAO, `6` FLARM, `7` OGN (default), `8` FANET |
+| `adslTable` | ADS-L address mapping table: `5` ICAO, `7` OGN (default), `8` FANET; with `anyAddr` also `6` FLARM |
+| `anyAddr` | testing: addresses of other manufacturers are taken as well, see below. Stored |
 | `gnssVrtc` | keep the GNSS backup supply on while the device is off, so the receiver keeps its clock and satellite data and the next fix is quick |
 | `trackMs`, `nameMs` | transmission intervals |
 | `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band). Does not apply to `ldr` |
@@ -419,6 +424,41 @@ FLARM frames use tag `3` (self assigned, OGN) rather than `2` (issued by
 FLARM), and ADS-L uses mapping table `7` for the same reason. Register the
 address at [ddb.glidernet.org](https://ddb.glidernet.org/) as device type OGN
 to be identified by name on tracking sites.
+
+**What may be entered** is decided in `identity.h`, for the page and for
+anything else that talks to the device, and checked again by the page so that
+the user is told why:
+
+| | Allowed |
+|---|---|
+| Manufacturer byte, FANET and FLARM | `BD`, and `FC` and `FD`, which the FANET specification sets aside for devices without one of their own |
+| Device number | `0001` to `FFFE`; FANET reserves the other two |
+| ADS-L address | `0`, or an address as above; with table ICAO any address but `0` and `FFFFFF`, and never `0` |
+| ADS-L table | ICAO, OGN, FANET. Not FLARM, which this device was never issued an address by; not the random address of table 0, which would have to change at every start; not the manufacturer pages, which are assigned on application |
+
+Every other manufacturer byte belongs to somebody whose devices number
+themselves within it, FLARM's among them, or is reserved. A part of a `set`
+that is not allowed keeps the value it had, the reply says `"refused":true`,
+and the configuration follows so that the client shows what is in effect. A
+stored configuration goes through the same check when it is loaded.
+
+**`anyAddr`** lifts the rule on the manufacturer byte, for tests against other
+devices: every byte but `00`, `FE` and `FF`, and the ADS-L table FLARM. The
+device numbers `0000` and `FFFF`, the random table and the manufacturer pages
+stay out. It is a switch in the page's debug section, it is stored, and it is
+applied before the addresses of the same `set`.
+
+Switched off under an address that needed it, that address goes back to the
+device's own, whole: the own manufacturer byte in front of another device's
+number would be an address nobody chose. The page asks first.
+
+A configuration file written before these rules does not have the field. If
+its addresses only pass with it, `cfgLoad()` switches it on: somebody chose
+that address when it was still possible, and an update must not change an
+address behind its owner's back.
+
+`resetId` puts the device's own address back on every protocol. The Bluetooth
+name follows the FANET device number at the next start.
 
 Changing the identity is a migration concern: a stored configuration wins over
 the defaults, so `cfgLoad()` compares `CFG_VERSION` against the file and
@@ -671,9 +711,15 @@ Versions after 0.9.2 reworked large parts of the bootloader. What this
 firmware relies on, see below and under [Power](#power), has been checked
 against 0.9.2 only.
 
-Devices sold with Seeed's LoRaWAN firmware carry a different bootloader. Whether
-that one behaves the same has not been tried; installing the package above
-first puts the device into the state described here.
+Devices sold with Seeed's LoRaWAN firmware carry a different bootloader, and
+nothing here has been tried on one. Reports in Seeed's forum say that it shows
+no serial port in update mode, which rules out the procedure above, and does
+not accept a bootloader file on its drive, but that an application for
+SoftDevice 7.3.0, Meshtastic in that case, installs on it as it is.
+
+The MeshTracker X1 enters update mode the same way as the T1000-E, by the
+button and a double connection of its USB-C plug, according to the SoftRF
+instructions for that board. Not tried here either.
 
 ### Licences
 
@@ -1231,6 +1277,10 @@ receivers may hide aircraft that are parked; the speed sent is still the real
 one, and a receiver may look at that as well. The switch lives in RAM only, so
 it ends when the beacon restarts or is switched off, and stays on when the page
 disconnects. It does not affect the vario tones or the auto-off.
+
+**Allow all addresses** is the setting `anyAddr`, see
+[Configuration fields](#configuration-fields). Unlike the others here it is
+stored on the device, and the Identifiers section says so while it is on.
 
 A failed connection names the step it stopped at, in brackets after the
 message: `gatt`, `service`, `characteristic`, `notify` or `hello`, and the

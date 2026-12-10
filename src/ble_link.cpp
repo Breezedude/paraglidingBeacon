@@ -441,11 +441,14 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
       if (st.board) out["board"] = st.board;
       out["flash"] = st.flashBytes;
     }
+    out["addr"] = cfgOwnAddress();     // the device's own address, see resetId
     JsonArray caps = out["caps"].to<JsonArray>();
     caps.add("fanet");
     caps.add("flarm");
     caps.add("adsl");
     caps.add("ldr");
+    caps.add("idreset");
+    caps.add("anyaddr");
     caps.add("rx");
     caps.add("vario");
     if (s_status) {
@@ -470,11 +473,31 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
       out["cmd"] = cmd;
       out["msg"] = "missing cfg";
     } else {
-      cfgApplyJson(in["cfg"].as<JsonObjectConst>());
+      const bool allTaken = cfgApplyJson(in["cfg"].as<JsonObjectConst>());
       if (s_cfgCb) s_cfgCb();
       out["r"]   = "ok";
       out["cmd"] = cmd;
+      // An address that is not allowed kept its old value. The client is
+      // shown what is in effect rather than left believing its own form.
+      if (!allTaken) {
+        out["refused"] = true;
+        sendTo(handle, link, out);
+        JsonDocument now;
+        now["r"] = "cfg";
+        cfgToJson(now["cfg"].to<JsonObject>());
+        sendTo(handle, link, now);
+        return;
+      }
     }
+    sendTo(handle, link, out);
+
+  } else if (!strcmp(cmd, "resetId")) {
+    // Back to the address the device has by itself, on every protocol.
+    cfgResetIdentity();
+    cfgMarkDirty();
+    if (s_cfgCb) s_cfgCb();
+    out["r"] = "cfg";
+    cfgToJson(out["cfg"].to<JsonObject>());
     sendTo(handle, link, out);
 
   } else if (!strcmp(cmd, "status")) {

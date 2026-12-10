@@ -48,6 +48,7 @@ struct Config {
   bool     flarmOn;
   bool     adslOn;
   bool     adslLdrOn;    // ADS-L on the O-band low data rate channel as well
+  bool     anyAddr;      // testing: take addresses of other manufacturers too
   uint16_t trackMs;      // tracking interval
   uint16_t nameMs;       // name interval
   int8_t   txPower;      // dBm
@@ -67,8 +68,13 @@ enum class CfgSaveResult { None, Ok, Failed };
 void cfgSetDefaults();
 
 // Restores the identity of all three protocols to the value derived from the
-// chip. Called for a fresh configuration and when migrating an older one.
+// chip. Called for a fresh configuration, when migrating an older one, and
+// when the user asks for the device's own address back.
 void cfgResetIdentity();
+
+// The address the device has by itself: manufacturer byte and the number
+// derived from the chip.
+uint32_t cfgOwnAddress();
 bool cfgLoad();
 bool cfgSave();
 
@@ -97,5 +103,7 @@ void cfgSetPowerIntent(bool on);             // writes only on a change
 // not part of it: they are stored with the settings but are nobody's to read
 // or write over the air.
 void cfgToJson(JsonObject o);
-// Applies only the fields present in the object.
-void cfgApplyJson(JsonObjectConst o);
+// Applies only the fields present in the object. Addresses that are not
+// allowed (identity.h) keep the value they had; false says that this happened,
+// so that a client can be shown what is in effect.
+bool cfgApplyJson(JsonObjectConst o);

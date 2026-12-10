@@ -461,7 +461,6 @@
         <div class=ctl><select id=adslTable class=w-sel>
           <option value=7 data-i18n=ognDefault></option>
           <option value=8>FANET</option>
-          <option value=6>FLARM</option>
           <option value=5>ICAO</option>
         </select></div>
       </div>
@@ -473,8 +472,13 @@
           <label><input type=radio name=fProto value=7><span>V7</span></label>
         </span></div>
       </div>
+      <div class=row id=idResetRow hidden>
+        <div class=lb><b data-i18n=ownAddr></b><small id=ownAddrText class=mono></small></div>
+        <div class=ctl><button id=idReset class=btn data-i18n=restore></button></div>
+      </div>
       <div class=pad style="padding-top:.2rem">
         <p class=note data-i18n=idNote></p>
+        <p class=note id=anyAddrNote data-i18n=anyAddrNote hidden></p>
       </div>
     </details>
 
@@ -533,6 +537,10 @@
         <div class=lb><b>Force air</b><small data-i18n=dbgAirHint></small></div>
         <div class=ctl><label><input id=dbgAir type=checkbox class=hid><span class=sw></span></label></div>
       </div>
+      <div class="row sw-row" id=dbgAnyRow hidden>
+        <div class=lb><b data-i18n=dbgAny></b><small data-i18n=dbgAnyHint></small></div>
+        <div class=ctl><label><input id=dbgAny type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
       <div class=pad>
         <div id=dbgLog class=console></div>
         <button id=dbgClear class="btn wide" style="margin-top:.6rem" data-i18n=clear></button>
@@ -585,7 +593,20 @@ const TEXT = {
     identifiers: 'Kennungen', vendorDevice: 'Hersteller · Gerät',
     adslHint: '0 = aus der FLARM-Kennung ableiten', adslType: 'ADS-L Adresstyp',
     ognDefault: 'OGN (Standard)', flarmFormat: 'FLARM-Format', mixed: 'Gemischt',
-    idNote: 'Die Adressen werden aus der Hardwareadresse deines Geräts abgeleitet. Du musst sie normalerweise nicht ändern. Falls du sie doch ändern möchtest, kannst du das hier tun.',
+    idNote: 'Die Adressen werden aus der Hardwareadresse deines Geräts abgeleitet. Du musst sie normalerweise nicht ändern. Zulässig sind die Hersteller BD, FC und FD mit einer Gerätenummer von 0001 bis FFFE; die Kennungen anderer Hersteller gehören deren Geräten.',
+    ownAddr: 'Voreingestellte Adresse', restore: 'Wiederherstellen',
+    restoreConfirm: 'Alle Kennungen auf die voreingestellte Adresse dieses Geräts zurücksetzen?',
+    restored: 'Voreingestellte Adresse wiederhergestellt',
+    badVendor: 'Hersteller: nur BD, FC oder FD', badDevice: 'Gerätenummer: 0001 bis FFFE',
+    badAdsl: 'ADS-L: 0 oder eine Adresse mit BD, FC oder FD',
+    badIcao: 'ICAO: die Adresse des Luftfahrzeugs eintragen',
+    refused: 'Adresse nicht zulässig, der alte Wert bleibt',
+    dbgAny: 'Alle Adressen zulassen',
+    dbgAnyHint: 'auch Kennungen anderer Hersteller. Nur für Tests: du sendest dann unter fremder Adresse',
+    anyAddrNote: 'Testbetrieb: Unter Debug sind auch die Kennungen anderer Hersteller zugelassen.',
+    anyAddrOff: 'Die Kennungen gehen auf die voreingestellte Adresse dieses Geräts zurück. Fortfahren?',
+    badVendorAny: 'Hersteller: 00, FE und FF sind keine Adressen',
+    badAdslAny: 'ADS-L: 0 oder eine gültige Adresse',
     device: 'Gerät', sounds: 'Signaltöne',
     vario: 'Vario-Töne', varioHint: 'im Flug; auch per Doppeltipp', autoOff: 'Auto-Aus ohne Bewegung', zeroOff: '0 = aus',
     cutoff: 'Abschaltspannung', nameEvery: 'Name senden alle', zeroNever: '0 = nie',
@@ -645,7 +666,20 @@ const TEXT = {
     identifiers: 'Identifiers', vendorDevice: 'Manufacturer · device',
     adslHint: '0 = derive from the FLARM identifier', adslType: 'ADS-L address type',
     ognDefault: 'OGN (default)', flarmFormat: 'FLARM format', mixed: 'Mixed',
-    idNote: 'The addresses are derived from the hardware address of your device. You normally do not need to change them. Should you want to, you can do so here.',
+    idNote: 'The addresses are derived from the hardware address of your device. You normally do not need to change them. Allowed are the manufacturers BD, FC and FD with a device number from 0001 to FFFE; the identifiers of other makers belong to their devices.',
+    ownAddr: 'Default address', restore: 'Restore',
+    restoreConfirm: 'Set all identifiers back to the default address of this device?',
+    restored: 'Default address restored',
+    badVendor: 'Manufacturer: only BD, FC or FD', badDevice: 'Device number: 0001 to FFFE',
+    badAdsl: 'ADS-L: 0 or an address with BD, FC or FD',
+    badIcao: 'ICAO: enter the address of the aircraft',
+    refused: 'Address not allowed, the old value stays',
+    dbgAny: 'Allow all addresses',
+    dbgAnyHint: 'identifiers of other makers as well. For testing only: you then transmit under an address that is not yours',
+    anyAddrNote: 'Test mode: under Debug, the identifiers of other makers are allowed as well.',
+    anyAddrOff: 'The identifiers go back to the default address of this device. Continue?',
+    badVendorAny: 'Manufacturer: 00, FE and FF are no addresses',
+    badAdslAny: 'ADS-L: 0 or a valid address',
     device: 'Device', sounds: 'Sounds',
     vario: 'Vario tones', varioHint: 'in flight; also by double tap', autoOff: 'Auto-off without movement', zeroOff: '0 = off',
     cutoff: 'Cut-off voltage', nameEvery: 'Send name every', zeroNever: '0 = never',
@@ -799,6 +833,19 @@ function dbgClear(){
 $('dbgBtn').onclick   = () => setDebug(!dbgOn);
 $('dbgNmea').onchange = () => listenNmea($('dbgNmea').checked);
 $('dbgAir').onchange  = () => send({ cmd: 'air', on: $('dbgAir').checked });
+// Not part of the form: it goes out by itself, whatever the fields hold, and
+// the device answers with what the addresses are afterwards.
+$('dbgAny').onchange  = () => {
+  const on = $('dbgAny').checked;
+  if (!on && addressError(false) && !confirm(t('anyAddrOff'))){
+    $('dbgAny').checked = true;
+    valid();
+    return;
+  }
+  cfgNow.anyAddr = on;
+  send({ cmd: 'set', cfg: { anyAddr: on } });
+  send({ cmd: 'get' });
+};
 $('dbgClear').onclick = dbgClear;
 
 redraw.push(() => {
@@ -977,6 +1024,10 @@ function onHello(m){
   renderLink();
   // Only firmware that knows the channel is offered its switch.
   $('ldrRow').hidden = !(m.caps || []).includes('ldr');
+  // Likewise the way back to the device's own address, and the test switch.
+  $('idResetRow').hidden = !(m.caps || []).includes('idreset');
+  $('dbgAnyRow').hidden  = !(m.caps || []).includes('anyaddr');
+  $('ownAddrText').textContent = m.addr ? Number(m.addr).toString(16).toUpperCase().padStart(6, '0') : '';
   if (m.v !== PROTOCOL) toast(t('versionMismatch'));
   send({ cmd: 'get' });
   if ($('dbgNmea').checked) listenNmea(true);
@@ -1045,6 +1096,12 @@ $('connBtn').onclick = async () => {
   }
 };
 $('linkBtn').onclick = () => { if (dev && dev.gatt.connected) dev.gatt.disconnect(); };
+$('idReset').onclick = () => {
+  if (!confirm(t('restoreConfirm'))) return;
+  // The device answers with its settings, which fills the fields in again.
+  send({ cmd: 'resetId' });
+  toast(t('restored'));
+};
 $('bootBtn').onclick = () => {
   if (!confirm(t('bootConfirm'))) return;
   send({ cmd: 'bootloader' });
@@ -1060,6 +1117,7 @@ function onLine(line){
   try {
     if (m.r === 'hello') onHello(m);
     if (m.r === 'cfg' && m.cfg) fillForm(m.cfg);
+    if (m.r === 'ok' && m.refused) toast(t('refused'), 5000);
     if (m.r === 'status') showStatus(m);
     if (m.r === 'traffic' || m.r === 'weather' || m.r === 'name') addReception(m);
     if (m.r === 'saved') noteSaved(m.ok);
@@ -1308,6 +1366,16 @@ function fillForm(c){
   }
   for (const [k, d] of Object.entries(HEXF))
     if (c[k] !== undefined && $(k)) $(k).value = hex(c[k], d);
+  syncAddressMode();
+  if (c.adslTable !== undefined) $('adslTable').value = c.adslTable;
+  // An address type this page does not offer, from older firmware: shown as
+  // it is rather than silently turned into another one.
+  if (c.adslTable !== undefined && $('adslTable').selectedIndex < 0){
+    const o = document.createElement('option');
+    o.value = c.adslTable; o.textContent = String(c.adslTable);
+    $('adslTable').append(o);
+    $('adslTable').value = c.adslTable;
+  }
 
   if (c.trackMs    !== undefined) $('trackS').value     = String(c.trackMs / 1000);
   if (c.nameMs     !== undefined) $('nameS').value      = Math.round(c.nameMs / 1000);
@@ -1349,13 +1417,61 @@ function renderRxTally(){
     : PROTO[Number($('rxProto').value) || 0] + (n ? ' · ' + n : '');
 }
 
+// Which addresses may be entered: the same rules the firmware applies
+// (src/identity.h), so that the user is told why before it refuses.
+// With the test switch in the debug section the manufacturer is free, apart
+// from the three values that are no address at all.
+const VENDORS  = [0xBD, 0xFC, 0xFD];
+const vendorOk = (v, any) => any ? (v !== 0x00 && v !== 0xFF && v !== 0xFE) : VENDORS.includes(v);
+const deviceOk = d => d > 0x0000 && d < 0xFFFF;
+const addrOk   = (a, any) => vendorOk(a >>> 16, any) && deviceOk(a & 0xFFFF);
+const adslOk   = (a, table, any) =>
+  table === 5 ? (a > 0 && a < 0xFFFFFF) : (a === 0 || addrOk(a, any));
+
+function addressError(any = !!cfgNow.anyAddr){
+  const v = k => unhex($(k).value);
+  const mark = (k, bad) => { if (bad) $(k).classList.add('bad'); return bad; };
+  let msg = '';
+  const vendorBad = [mark('vendor', !vendorOk(v('vendor'), any)),
+                     mark('fVendor', !vendorOk(v('fVendor'), any))].some(Boolean);
+  const deviceBad = [mark('devId', !deviceOk(v('devId'))),
+                     mark('fDevId', !deviceOk(v('fDevId')))].some(Boolean);
+  const table = Number($('adslTable').value);
+  const adslBad = mark('adslAddr', !adslOk(v('adslAddr'), table, any));
+  if (vendorBad) msg = t(any ? 'badVendorAny' : 'badVendor');
+  else if (deviceBad) msg = t('badDevice');
+  else if (adslBad) msg = t(table === 5 ? 'badIcao' : any ? 'badAdslAny' : 'badAdsl');
+  return msg;
+}
+
+// The address type FLARM is only on offer while the test switch is on.
+function syncAddressMode(){
+  const any = !!cfgNow.anyAddr;
+  $('dbgAny').checked = any;
+  $('anyAddrNote').hidden = !any;
+  const sel = $('adslTable');
+  const flarm = [...sel.options].find(o => o.value === '6');
+  if (any && !flarm){
+    const o = document.createElement('option');
+    o.value = '6'; o.textContent = 'FLARM';
+    sel.insertBefore(o, [...sel.options].find(x => x.value === '5'));
+  } else if (!any && flarm && sel.value !== '6') flarm.remove();
+  else if (flarm) flarm.textContent = 'FLARM';
+}
+
+let validMsg = '';
 function valid(){
   let ok = true;
+  validMsg = '';
   for (const [k, d] of Object.entries(HEXF)){
     const el = $(k); if (!el) continue;
     const bad = !new RegExp('^0x[0-9a-fA-F]{1,' + d + '}$').test(el.value.trim());
     el.classList.toggle('bad', bad);
     if (bad) ok = false;
+  }
+  if (ok){
+    validMsg = addressError();
+    if (validMsg) ok = false;
   }
   for (const k of ['trackS','nameS','lowVoltV','autoOffMin']){
     const el = $(k);
@@ -1396,7 +1512,7 @@ function push(immediate){
   if (filling || !rxChar) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
-    if (!valid()){ toast(t('checkInput')); return; }
+    if (!valid()){ toast(validMsg || t('checkInput'), validMsg ? 5000 : undefined); return; }
     const c = collect();
     cfgNow = Object.assign({}, cfgNow, c);
     send({ cmd: 'set', cfg: c });
@@ -1409,6 +1525,11 @@ document.addEventListener('change', e => {
   if (!el.id && el.name !== 'fProto') return;
   if (el.id.startsWith('dbg')) return;     // console switches, not settings
   if (el.id === 'rxOn' || el.id === 'rxProto') syncRx();
+  // Leaving ICAO with the aircraft's address still in the field: that address
+  // is not one for the other types, so the field goes back to "as FLARM".
+  if (el.id === 'adslTable' && el.value !== '5' &&
+      !adslOk(unhex($('adslAddr').value), 0, !!cfgNow.anyAddr))
+    $('adslAddr').value = hex(0, HEXF.adslAddr);
   if (el.id === 'buzzer') send({ cmd: 'beep', vol: Number($('buzzer').value) });
   push(el.type !== 'text' && el.type !== 'number');
 });

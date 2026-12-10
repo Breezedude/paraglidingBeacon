@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include "identity.h"
+
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 
@@ -32,16 +34,24 @@ static const uint32_t kSaveDelayMs = 15000;
 //  All 64 bits are folded into the 16 available, and the two values FANET
 //  reserves are moved out of the way. The chance of two units colliding is the
 //  birthday problem over 65534 values, which is what a 16 bit field allows.
-void cfgResetIdentity() {
-  cfg.vendorId = FANET_VENDOR_ID;
+static_assert(FANET_VENDOR_ID == identity::kOwnVendor, "one manufacturer byte, in two places");
 
+static uint16_t ownDeviceId() {
   const uint32_t a = NRF_FICR->DEVICEID[0];
   const uint32_t b = NRF_FICR->DEVICEID[1];
   const uint32_t folded = a ^ b ^ (a >> 16) ^ (b >> 16);
 
-  cfg.deviceId = uint16_t(folded);
-  if (cfg.deviceId == 0x0000) cfg.deviceId = 0x0001;   // reserved
-  if (cfg.deviceId == 0xFFFF) cfg.deviceId = 0xFFFE;   // broadcast
+  uint16_t id = uint16_t(folded);
+  if (id == 0x0000) id = 0x0001;   // reserved
+  if (id == 0xFFFF) id = 0xFFFE;   // broadcast
+  return id;
+}
+
+uint32_t cfgOwnAddress() { return (uint32_t(FANET_VENDOR_ID) << 16) | ownDeviceId(); }
+
+void cfgResetIdentity() {
+  cfg.vendorId = FANET_VENDOR_ID;
+  cfg.deviceId = ownDeviceId();
 
   // FLARM and ADS-L are configurable separately, but default to the same
   // number so that a receiver hearing the device on two protocols sees one
@@ -49,6 +59,7 @@ void cfgResetIdentity() {
   cfg.flarmVendor = cfg.vendorId;
   cfg.flarmDevId  = cfg.deviceId;
   cfg.adslAddr    = 0;          // 0 = derive from the FLARM identity
+  cfg.adslTable   = identity::kTableOgn;
 }
 
 // ---------------------------------------------------------------------------
@@ -76,7 +87,8 @@ void cfgSetDefaults() {
   cfg.flarmOn = false;
   cfg.adslOn  = false;
   cfg.adslLdrOn = false;
-  cfg.adslTable = 7;      // OGN address table
+  cfg.anyAddr   = false;
+  cfg.adslTable = identity::kTableOgn;
   cfg.gnssVrtc = true;    // keep the GNSS RTC alive in system-off: the
                           // ephemeris is lost on power-off either way
   cfg.trackMs = 2000;
@@ -115,6 +127,7 @@ void cfgToJson(JsonObject o) {
   o["flarm"]    = cfg.flarmOn;
   o["adsl"]     = cfg.adslOn;
   o["ldr"]      = cfg.adslLdrOn;
+  o["anyAddr"]  = cfg.anyAddr;
   o["adslAddr"] = cfg.adslAddr;
   o["adslTable"]= cfg.adslTable;
   o["gnssVrtc"] = cfg.gnssVrtc;
@@ -172,7 +185,23 @@ static bool jsonBool(JsonVariantConst v) {
   return false;
 }
 
-void cfgApplyJson(JsonObjectConst o) {
+static identity::Fields identityOf(const Config &c) {
+  return {c.vendorId, c.deviceId, c.flarmVendor, c.flarmDevId, c.adslAddr, c.adslTable};
+}
+
+// The device's own address on every protocol, which is what a request falls
+// back to when nothing else is allowed.
+static identity::Fields ownIdentity() {
+  const uint16_t device = ownDeviceId();
+  return {FANET_VENDOR_ID, device, FANET_VENDOR_ID, device, 0, identity::kTableOgn};
+}
+
+bool cfgApplyJson(JsonObjectConst o) {
+  const identity::Fields before = identityOf(cfg);
+
+  // First, because it decides what the addresses below are held to.
+  if (!o["anyAddr"].isNull()) cfg.anyAddr = jsonBool(o["anyAddr"]);
+
   if (o["pilot"].is<const char *>()) {
     strncpy(cfg.pilot, o["pilot"], PILOT_NAME_MAX - 1);
     cfg.pilot[PILOT_NAME_MAX - 1] = '\0';
@@ -202,7 +231,7 @@ void cfgApplyJson(JsonObjectConst o) {
     int64_t v = o["adslAddr"].as<int64_t>();
     cfg.adslAddr = uint32_t(v < 0 ? 0 : (v > 0xFFFFFF ? 0xFFFFFF : v));
   }
-  if (o["adslTable"].is<int>()) cfg.adslTable = constrain((int)o["adslTable"], 0, 63);
+  if (o["adslTable"].is<int>()) cfg.adslTable = (uint8_t)constrain((int)o["adslTable"], 0, 63);
   if (o["gnssVrtc"].is<bool>()) cfg.gnssVrtc = jsonBool(o["gnssVrtc"]);
   if (o["trackMs"].is<int>())  cfg.trackMs  = constrain((int)o["trackMs"], 1000, 60000);
   if (o["nameMs"].is<int>())   cfg.nameMs   = constrain((int)o["nameMs"], 0, 2000000);
@@ -212,8 +241,21 @@ void cfgApplyJson(JsonObjectConst o) {
   if (!o["vario"].isNull())    cfg.vario    = jsonBool(o["vario"]);
   if (o["rxProto"].is<int>())  cfg.rxProto  = (uint8_t)constrain((int)o["rxProto"], 0, 2);
 
+  // Addresses are taken only as far as they are allowed. What is not keeps
+  // the value from before, and where that is not allowed either, because the
+  // wide rules have just been switched off, the device's own comes back.
+  const identity::Fields wanted = identityOf(cfg);
+  const identity::Fields taken  = identity::sanitise(wanted, before, ownIdentity(), cfg.anyAddr);
+  cfg.vendorId    = taken.vendor;
+  cfg.deviceId    = taken.device;
+  cfg.flarmVendor = taken.flarmVendor;
+  cfg.flarmDevId  = taken.flarmDevice;
+  cfg.adslAddr    = taken.adslAddress;
+  cfg.adslTable   = taken.adslTable;
+
   s_dirty   = true;
   s_dirtyMs = millis();
+  return taken == wanted;
 }
 
 // ---------------------------------------------------------------------------
@@ -237,6 +279,25 @@ bool cfgLoad() {
 
   // Defaults are already in place, so absent fields keep their value.
   const int stored = doc["version"].is<int>() ? doc["version"].as<int>() : 0;
+
+  // A file from before the rules on addresses says nothing about the wide
+  // ones. If it carries an address that only they allow, somebody chose it
+  // when that was still possible: the wide rules are switched on with it, so
+  // that an update does not change an address behind its owner's back.
+  bool widened = false;
+  if (doc["anyAddr"].isNull()) {
+    identity::Fields f = identityOf(cfg);
+    if (doc["vendor"].is<int>())    f.vendor      = (uint8_t)doc["vendor"];
+    if (doc["devId"].is<int>())     f.device      = (uint16_t)doc["devId"];
+    if (doc["fVendor"].is<int>())   f.flarmVendor = (uint8_t)doc["fVendor"];
+    if (doc["fDevId"].is<int>())    f.flarmDevice = (uint16_t)doc["fDevId"];
+    if (doc["adslAddr"].is<int>())  f.adslAddress = doc["adslAddr"].as<uint32_t>();
+    if (doc["adslTable"].is<int>()) f.adslTable   = (uint8_t)doc["adslTable"].as<int>();
+    if (stored >= CFG_VERSION && !identity::allowed(f) && identity::allowed(f, true)) {
+      cfg.anyAddr = true;
+      widened     = true;
+    }
+  }
   cfgApplyJson(doc.as<JsonObjectConst>());
   clientsFromJson(doc.as<JsonObjectConst>());
 
@@ -251,7 +312,8 @@ bool cfgLoad() {
     return true;
   }
 
-  s_dirty = false;          // what was loaded is what is stored
+  s_dirty = widened;        // what was loaded is what is stored, but for this
+  if (widened) s_dirtyMs = millis();
   return true;
 }
 

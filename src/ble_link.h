@@ -28,15 +28,17 @@
 //    {"cmd":"status"}                 live status, once
 //    {"cmd":"beep","vol":0..100}      preview tone, changes nothing
 //    {"cmd":"air","on":true|false}    transmit as if flying, until switched off
+//    {"cmd":"resetId"}                the device's own address back; answers with cfg
 //    {"cmd":"reboot"}
 //    {"cmd":"bootloader"}             enter the UF2 bootloader for updates
 //
 //  Replies:
 //    {"r":"hello","v":1,"fw":"...","mtu":244,"mot":true,"radio":true,
-//     "board":"T1000-E","flash":8388608,"caps":[...]}
-//      caps: fanet flarm adsl ldr rx vario, and pps baro imu mag when found
+//     "board":"T1000-E","flash":8388608,"addr":12389208,"caps":[...]}
+//      caps: fanet flarm adsl ldr idreset anyaddr rx vario, and pps baro imu mag when found
 //    {"r":"cfg","cfg":{...}}
-//    {"r":"ok","cmd":"<cmd>"}
+//    {"r":"ok","cmd":"<cmd>"}          for set: "refused":true and a cfg after it
+//                                     when an address was not allowed
 //    {"r":"err","cmd":"<cmd>","msg":"..."}
 //
 //  Events, sent without being asked for:
