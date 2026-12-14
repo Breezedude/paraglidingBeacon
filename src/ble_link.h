@@ -62,6 +62,10 @@
 struct LiveStatus {
   bool     fix;
   uint8_t  sats;
+  uint8_t  satsUsed;        // of them, in the position
+  uint8_t  neighbours;      // FANET devices heard, see neighbours.h
+  uint8_t  listenLevel;     // 0 off, 1 sniff, 2 watch, 3 full
+  bool     neighboursKnown;
   double   lat, lon;
   float    altM, speedKmh, climbMs, headingDeg;
   float    battV;
@@ -73,6 +77,7 @@ struct LiveStatus {
   uint32_t ldrTx;           // ADS-L frames on the low data rate channel
   uint32_t txSkipped;       // frames held back by the airtime account
   uint32_t txBusy;          // times the channel was found in use
+  uint8_t  load;            // percent of the frames that found it in use lately
   int      flarmState;      // last radio status code, 0 is success
   bool     flarmV7;         // whether the last frame used the newer format
   bool     motionOk;        // accelerometer answers

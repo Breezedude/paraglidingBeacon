@@ -86,6 +86,49 @@ class Budget {
   bool     started_ = false;   // the bucket starts full at the first use
 };
 
+// ---- how busy the band is -------------------------------------------------
+// Listening before every FLARM and ADS-L frame says, as a by-product, how
+// often somebody else was on the air at that moment. That costs nothing and
+// needs no receiver running in between. A running average over the last
+// attempts, some 30 s of flight.
+class Load {
+ public:
+  void sample(bool busy) {
+    const float x = busy ? 100.0f : 0.0f;
+    if (count_ < kWarmUp) {                 // a plain mean until there is enough
+      mean_ = (mean_ * count_ + x) / float(count_ + 1);
+      ++count_;
+    } else {
+      mean_ += (x - mean_) / float(kSpan);
+    }
+  }
+  // Percent of the attempts that found the channel in use; 0 until enough
+  // attempts are in to say.
+  uint8_t percent() const { return count_ < kWarmUp ? 0 : uint8_t(mean_ + 0.5f); }
+
+ private:
+  static constexpr uint8_t  kWarmUp = 16;
+  static constexpr uint16_t kSpan   = 48;
+  float   mean_  = 0.0f;
+  uint8_t count_ = 0;
+};
+
+// FANET asks for its position interval to grow with the number of neighbours:
+// (neighbours / 10 + 1) times the basic one. Without a receiver the
+// neighbours are estimated from the load. A sender at one frame a second
+// holds the channel for the frame and for the 2 ms somebody listens, 7 ms of
+// a slot of 400: 1.75 % each. Not the same aircraft as FANET's neighbours,
+// but the same sky. Capped, so that nobody disappears from the map.
+constexpr uint8_t kStretchMax = 6;
+constexpr uint8_t neighboursFromLoad(uint8_t busyPercent) {
+  return uint8_t((uint16_t(busyPercent) * 4) / 7);          // / 1.75
+}
+constexpr uint8_t fanetStretch(uint8_t busyPercent) {
+  return uint8_t(neighboursFromLoad(busyPercent) / 10 + 1) > kStretchMax
+             ? kStretchMax
+             : uint8_t(neighboursFromLoad(busyPercent) / 10 + 1);
+}
+
 // The pause per frequency. Two channels: 868.2 and 868.4 MHz.
 class OffTime {
  public:

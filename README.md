@@ -194,9 +194,8 @@ German.
   [Which protocols to switch on](#which-protocols-to-switch-on). **Online
   visibility** says whether tracking sites may show you; it is part of the
   FANET signal
-- **FANET position every**, **Send FANET name every** — how often FANET sends.
-  FLARM and ADS-L always send once a second
-- **Listen before talk** — on by default, and best left on
+- **FANET position every**, **Send FANET name every** — how often FANET sends,
+  5 s at the least. FLARM and ADS-L always send once a second
 - **Identifiers** — normally nothing to change, see
   [Your address](#your-address)
 - **GPS standby** — keeps the receiver's clock alive while the device is off,
@@ -236,12 +235,13 @@ If in doubt: **FANET and FLARM**.
 - **More protocols cost room on the band**, which matters when a hundred pilots
   at one launch all send everything, and a little battery. ADS-L LDR takes the
   most.
-- **Airtime is limited by law.** With FANET, FLARM and ADS-L all on, a FANET
-  position every two seconds fits. Every second does not: FANET is then sent
-  less often than set, and the settings page says so.
-- **Leave Listen before talk on.** Without it the law allows less airtime:
-  FLARM and ADS-L then use nearly all of it, and FANET, the one with your name,
-  is sent only rarely.
+- **Airtime is limited by law**, and all three protocols fit into it. The
+  beacon listens before every frame and waits while somebody else is sending.
+- **In a busy sky FANET slows down by itself**, as its specification asks: the
+  position goes out every 5 s among few, and less often the more aircraft the
+  beacon hears around it. For that it listens for a few seconds every two
+  minutes, and more only in a crowd, so that the battery is not spent on an
+  empty sky. FLARM and ADS-L stay at once a second in flight.
 - **All protocols use the same address**, so you are one aircraft everywhere.
 
 ---

@@ -418,7 +418,8 @@ refuse a second one while the first is in the air.
 | `adslTable` | ADS-L address mapping table: `5` ICAO, `7` OGN (default), `8` FANET; with `anyAddr` also `6` FLARM |
 | `anyAddr` | testing: addresses of other manufacturers are taken as well, see below. Stored |
 | `gnssVrtc` | keep the GNSS backup supply on while the device is off, so the receiver keeps its clock and satellite data and the next fix is quick |
-| `trackMs`, `nameMs` | FANET intervals: position, 1 to 60 s, and name, up to 2000 s, `0` never. FLARM and ADS-L always send once a second |
+| `autoRx` | Listen as much as it takes to count the FANET neighbours, on by default, see "Counting the neighbours" |
+| `trackMs`, `nameMs` | FANET intervals: position, 5 to 60 s (5 s is what FANET recommends at the least; older settings below it are raised), and name, up to 2000 s, `0` never. FLARM and ADS-L always send once a second |
 | `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band). Does not apply to `ldr` |
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
 | `vario` | vario tones on the buzzer, see [Vario](#vario) |
@@ -889,6 +890,27 @@ The start goes like this:
    again; `rate:` in the start-up text is what the receiver said.
 
 That takes 2.5 s. 15 normal starts and 12 restarts in a row came out right.
+
+**First report from an X1** (0.5.3, issue 8): the board is recognised
+(`radio reply 07 11 01 18 00`), FANET is sent, and three things were wrong.
+
+- FLARM and ADS-L failed with error -706, "parameter error". On the LR2021 bit
+  rate, deviation and bandwidth are one command, which the library sends from
+  each of the three setters with what it remembers for the other two; started
+  in LoRa it remembers zeros. `Lr2021Traits::modulation()` now lets the first
+  two fill that in and only requires the third to succeed. Not tried on an X1.
+- Its receiver refused `$PAIR050,250` (result 2) and stayed at one fix a
+  second. `$PAIR050,500` is tried next; whether it takes that is not known.
+  `$PAIR021` is sent at the end of the set-up, so that the log has the
+  receiver's firmware (`gnss says $PAIR021,...`).
+- The second press for switching on, and the double press, were hard to hit:
+  1500 ms instead of 800 for the first, 500 instead of 350 for the second.
+
+It also printed more satellites in the position than in view (`sat 24/15`).
+Probably a receiver for two bands, which reports each constellation once per
+band, and the second report replaced the first; see `sats_in_view.h`, which
+keeps the larger one, and counts QZSS and NavIC too. The start-up text lists
+the satellites by constellation.
 
 While running, a receiver whose fix times are a second apart for 15 s is set
 up again from step 1, three times a session at most (`again:` in the start-up
@@ -1406,7 +1428,8 @@ The bench build, `pio run -e t1000e-bench` (`-DBENCH_KEYS=1`), takes single
 keys, and says so in its start-up text. `a` switches Force air on and off, the
 same switch as in the page's debug console, `f` steps the FLARM format through
 V6, V7, alternating and back to the configured one, and `?` lists the keys.
-Neither is stored. `p` is a short press on the button, `x` switches the device
+Neither is stored. `g` prints the GSV sentences, and `n` pretends 4 FANET
+devices in range, then 25, then none. `p` is a short press on the button, `x` switches the device
 off, `o` on again while it is charging, and `r` restarts it. Four keys bring
 about faults to see them dealt with: `1` sets the satellite receiver to one fix
 a second, `c` to GPS alone, `d` leaves it alone after switching it on until it
@@ -1641,6 +1664,72 @@ What that means in practice, while moving:
 | FANET, every 1 s | nearly every second | about every 2.8 s |
 | FANET every 2 s, FLARM, ADS-L | all as set | FLARM and ADS-L most seconds, FANET not at all once the first minutes are over |
 | FANET every 1 s, FLARM, ADS-L | FLARM and ADS-L as set, FANET about every 1.4 s | as above |
+
+### A busy sky
+
+FANET asks for the position interval to grow with the number of neighbours,
+`(neighbours / 10 + 1)` times the basic one. Counting neighbours needs a
+receiver that runs, which this beacon by default does not have. What it has
+for nothing is the result of listening before every FLARM and ADS-L frame:
+`airtime::Load` keeps a running average of how often the channel was in use,
+over some 30 s. Each sender at one frame a second accounts for about 1.75 %
+(its 5 ms and the 2 ms of listening, of a slot of 400 ms), which gives an
+estimate of the neighbours and from it the factor, `airtime::fanetStretch()`:
+1 below 18 %, 2 from there, 3 from 35 %, at most 6. The status field `load` is
+that percentage. It is an estimate from other protocols' traffic, not a count
+of FANET devices, and nothing of it has been seen in a crowded sky yet.
+
+`lbt`, listening before talk, is on and belongs there: ADS-L requires it
+(specification D.3), and without it the 1 % limit applies, which FLARM and
+ADS-L alone use up. The switch is under Debug on the settings page, for tests.
+
+### Counting the neighbours
+
+The load is an estimate from other protocols. The number FANET means is the
+FANET devices in range, and counting them takes a receiver. One that runs all
+the time costs, going by the data sheet, 6 to 8 mA beside the 23 or so the
+beacon draws, a quarter of the battery; **not measured on the device.** So the
+listening is matched to what it finds (`neighbours.h`, setting `autoRx`, on):
+
+| Level | When | Listening | Battery, estimated |
+|---|---|---|---|
+| 1 sniff | always while FANET is sent at its full rate | 10 s every 2 min | 2 % |
+| 2 watch | 3 devices in one window, or a load of 18 % | 15 s every minute | 7 % |
+| 3 full | 6 in one window, or 8 in the table | all the time between the frames | 25 % |
+
+Up at once, also in the middle of a window. Down from full after five minutes
+with fewer than 5 in the table, from watch after five quiet windows. Lying
+still or with FANET off there is no listening. Every neighbour sends at least
+every 5 to 10 s, which is why 10 s tell nobody from somebody. The table keeps
+64 addresses for 250 s, as FANET's own implementation does; whoever sent a
+frame counts, whatever the frame says.
+
+From the count follow the interval, `(neighbours / 10 + 1)` times the one set,
+at most 6 times, or what the load asks for if that is more; and the coding
+rate, 4/8 among fewer than 8 and 4/5 from there, as the specification has it.
+Before the first window is through the count is unknown and the frame goes
+out at 4/5. With the pilot's own receiving switched on for FANET the table is
+fed from that; with it on for FLARM or ADS-L the radio is taken and only the
+load is left.
+
+The status has `lvl`, and `nb` once the count is known. Every FANET frame
+heard is printed on the USB port (`fanet heard BD:C58D type 4, -21 dBm`).
+
+Tried on a T1000-E over 25 minutes, with a FANET weather station beside it and
+further devices pretended on the device itself (key `n` of the bench build):
+
+| In range | Level | FANET position every | Coding rate |
+|---|---|---|---|
+| the station alone | 1 | 5 s | 4/8 |
+| 4 devices | 2, in the next window | 5 s | 4/8 |
+| 25 devices | 3, within 2 s of the next window | 15 s | 4/5 |
+| all gone again | 2 after 9 min, 1 after another 4 | 5 s once the table ran out | 4/8 |
+
+The station was heard and counted, at level 3 in most of its frames but not in
+all: while the beacon sends its own slotted frames, for some 250 ms of each
+second, it is deaf to FANET. A device that sends every 39 s, as a weather
+station does, is usually missed by a window of 10 s; for aircraft, which send
+at least every 10 s, that is different. **A real crowd has not been tried.**
 
 The status field `skip` counts the frames the account held back, and the page
 says so beside the counters while it is going up.

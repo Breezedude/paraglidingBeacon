@@ -407,13 +407,9 @@
         <div class=lb><b data-i18n=online></b><small data-i18n=onlineHint></small></div>
         <div class=ctl><label><input id=online type=checkbox class=hid><span class=sw></span></label></div>
       </div>
-      <div class="row sw-row">
-        <div class=lb><b data-i18n=lbt></b><small data-i18n=lbtHint></small></div>
-        <div class=ctl><label><input id=lbt type=checkbox class=hid><span class=sw></span></label></div>
-      </div>
       <div class=row>
         <div class=lb><b data-i18n=positionEvery></b><small data-i18n=positionHint></small></div>
-        <div class=ctl><input id=trackS class=w-num type=number min=1 max=60 step=.5><em>s</em></div>
+        <div class=ctl><input id=trackS class=w-num type=number min=5 max=60 step=.5><em>s</em></div>
       </div>
       <div class=row>
         <div class=lb><b data-i18n=txPower></b></div>
@@ -426,6 +422,10 @@
       <div class="row sw-row">
         <div class=lb><b data-i18n=rxEnable></b><small data-i18n=rxHint></small></div>
         <div class=ctl><label><input id=rxOn type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
+      <div class="row sw-row" id=autoRxRow hidden>
+        <div class=lb><b data-i18n=autoRx></b><small data-i18n=autoRxHint></small></div>
+        <div class=ctl><label><input id=autoRx type=checkbox class=hid><span class=sw></span></label></div>
       </div>
       <div class=row id=rxProtoRow>
         <div class=lb><b data-i18n=protocol></b><small data-i18n=protocolHint></small></div>
@@ -523,6 +523,10 @@
     <details class=card id=dbgBox hidden>
       <summary><span class=ico><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4h8l-1 4H9z"/><path d="M9 8v3a3 3 0 006 0V8"/><path d="M12 14v6"/><path d="M6 12H3M21 12h-3M6 18H4M20 18h-2"/></svg></span><span>Debug</span><span class=tally id=dbgTally></span></summary>
       <div class="row sw-row">
+        <div class=lb><b data-i18n=lbt></b><small data-i18n=lbtHint></small></div>
+        <div class=ctl><label><input id=lbt type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
+      <div class="row sw-row">
         <div class=lb><b data-i18n=dbgTx></b><small data-i18n=dbgTxHint></small></div>
         <div class=ctl><label><input id=dbgTx type=checkbox class=hid checked><span class=sw></span></label></div>
       </div>
@@ -585,7 +589,7 @@ const TEXT = {
     adslTxHint: 'neuer europäischer Standard, noch wenige Empfänger',
     ldrHint: 'dieselben Daten auf 869,5 MHz mit voller Leistung; experimentell',
     onlineHint: 'Deine Trackingdaten dürfen im Web angezeigt werden',
-    lbt: 'Vor dem Senden lauschen', lbtHint: 'erlaubt mehr Sendezeit; aus: höchstens 1 %, FANET dann seltener',
+    lbt: 'Vor dem Senden lauschen', lbtHint: 'nur zum Testen ausschalten: ADS-L verlangt es, und ohne ist höchstens 1 % Sendezeit erlaubt',
     positionEvery: 'FANET-Position alle', txPower: 'Sendeleistung',
     positionHint: 'FLARM und ADS-L senden immer einmal pro Sekunde',
     airNote: 'Sendezeit-Limit erreicht: FANET wird gerade seltener gesendet als eingestellt. Abhilfe: FANET-Position seltener senden oder ein Protokoll abschalten.',
@@ -623,6 +627,7 @@ const TEXT = {
     dbgRx: 'Empfangen', dbgRxHint: 'vom Beacon an den Browser',
     dbgNmea: 'NMEA mitschneiden', dbgNmeaHint: 'zeigt zusätzlich, was eine Navigations-App bekommt',
     dbgAirHint: 'sendet immer als fliegend, bis zum Ausschalten',
+    autoRx: 'FANET-Nachbarn zählen', autoRxHint: 'lauscht kurz alle zwei Minuten, mehr nur wenn viele unterwegs sind; FANET sendet dann seltener, wie es der Standard verlangt',
     clear: 'Leeren', dbgEmpty: 'Noch nichts übertragen.',
     dbgShow: 'Debug aktivieren', dbgHide: 'Debug ausblenden',
     searching: 'sucht', charging: 'lädt', noSensor: 'kein Sensor',
@@ -660,7 +665,7 @@ const TEXT = {
     adslTxHint: 'the new European standard, few receivers yet',
     ldrHint: 'the same data on 869.5 MHz at full power; experimental',
     onlineHint: 'Your tracking data may be shown on the web',
-    lbt: 'Listen before talk', lbtHint: 'allows more airtime; off: at most 1 %, FANET less often',
+    lbt: 'Listen before talk', lbtHint: 'switch off for tests only: ADS-L requires it, and without it at most 1 % airtime is allowed',
     positionEvery: 'FANET position every', txPower: 'Transmit power',
     positionHint: 'FLARM and ADS-L always send once a second',
     airNote: 'Airtime limit reached: FANET is being sent less often than set. To avoid it, send the FANET position less often or switch a protocol off.',
@@ -698,6 +703,7 @@ const TEXT = {
     dbgRx: 'Received', dbgRxHint: 'from the beacon to the browser',
     dbgNmea: 'Capture NMEA', dbgNmeaHint: 'also shows what a navigation app receives',
     dbgAirHint: 'always transmits as flying, until switched off',
+    autoRx: 'Count FANET neighbours', autoRxHint: 'listens briefly every two minutes, more only in a crowd; FANET then sends less often, as its standard asks',
     clear: 'Clear', dbgEmpty: 'Nothing transferred yet.',
     dbgShow: 'Enable debug', dbgHide: 'Hide debug',
     searching: 'searching', charging: 'charging', noSensor: 'no sensor',
@@ -1031,6 +1037,7 @@ function onHello(m){
   renderLink();
   // Only firmware that knows the channel is offered its switch.
   $('ldrRow').hidden = !(m.caps || []).includes('ldr');
+  $('autoRxRow').hidden = !(m.caps || []).includes('autorx');
   // Likewise the way back to the device's own address, and the test switch.
   $('idResetRow').hidden = !(m.caps || []).includes('idreset');
   $('dbgAnyRow').hidden  = !(m.caps || []).includes('anyaddr');
@@ -1183,7 +1190,9 @@ function showStatus(m){
   const fix = !!m.fix;
   $('stFix').innerHTML = fix ? '<i class="led ok"></i>Fix'
                              : '<i class="led wait"></i><span class=dim>' + t('searching') + '</span>';
-  $('stSat').textContent = String(m.sat ?? 0);
+  // In the position / in view. A position takes four with good signal; the
+  // ones merely in view are being searched for.
+  $('stSat').textContent = m.satU !== undefined ? m.satU + ' / ' + (m.sat ?? 0) : String(m.sat ?? 0);
   $('stBat').innerHTML  = (m.batP !== undefined ? m.batP + ' %' : '–') +
     (m.bat !== undefined ? ' <small>' + m.bat + ' V</small>' : '') +
     (m.chg ? ' <small>' + t('charging') + '</small>' : '');
@@ -1364,7 +1373,7 @@ setInterval(() => {
 }, 5000);
 
 // ---- form ------------------------------------------------------------------
-const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','ldr','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto'];
+const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','ldr','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto','autoRx'];
 const HEXF  = { vendor: 2, devId: 4, fVendor: 2, fDevId: 4, adslAddr: 6 };
 
 const hex   = (v, d) => '0x' + Number(v || 0).toString(16).toUpperCase().padStart(d, '0');

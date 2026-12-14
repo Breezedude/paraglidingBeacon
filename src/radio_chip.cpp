@@ -37,6 +37,13 @@ struct Lr1110Traits {
   // station, and a fraction of the range everywhere else.
   static void beforeBegin(Modem &) {}
 
+  static int16_t modulation(Modem &chip, const FskSettings &f) {
+    int16_t s = chip.setBitRate(f.bitrateKbps);
+    if (s == RADIOLIB_ERR_NONE) s = chip.setFrequencyDeviation(f.deviationKhz);
+    if (s == RADIOLIB_ERR_NONE) s = chip.setRxBandwidth(f.rxBandwidthKhz);
+    return s;
+  }
+
   static int16_t boardSetup(Modem &chip) {
     static const uint32_t pins[Module::RFSWITCH_MAX_PINS] = {
         RADIOLIB_LR11X0_DIO5, RADIOLIB_LR11X0_DIO6,
@@ -68,6 +75,20 @@ struct Lr2021Traits {
 
   // The X1 wires the chip's interrupt to DIO8, where the library assumes DIO5.
   static void beforeBegin(Modem &chip) { chip.irqDioNum = 8; }
+
+  // Bit rate, deviation and bandwidth go to this chip in one command, and the
+  // library sends that command from each of the three setters, with whatever
+  // it remembers for the other two. Started in LoRa, as here, it remembers
+  // nothing: the first setter sends a deviation and a bandwidth of zero, the
+  // chip answers "parameter error", and that was the end of every FLARM and
+  // ADS-L frame on an X1 (error -706, reported from a device). So the first
+  // two only serve to fill in what the library remembers, and the third is
+  // the one that has to succeed.
+  static int16_t modulation(Modem &chip, const FskSettings &f) {
+    (void)chip.setRxBandwidth(f.rxBandwidthKhz);
+    (void)chip.setFrequencyDeviation(f.deviationKhz);
+    return chip.setBitRate(f.bitrateKbps);
+  }
 
   // The X1 has no external antenna switch to drive. Whether it carries the
   // inductor for the switching regulator is not known, so the chip stays on
@@ -108,9 +129,7 @@ class Driver : public ChipDriver {
   int16_t applyFsk(const FskSettings &f, int8_t power) override {
     int16_t s = chip_.standby();
     if (s == RADIOLIB_ERR_NONE) s = chip_.usePacketType(Traits::kGfsk);
-    if (s == RADIOLIB_ERR_NONE) s = chip_.setBitRate(f.bitrateKbps);
-    if (s == RADIOLIB_ERR_NONE) s = chip_.setFrequencyDeviation(f.deviationKhz);
-    if (s == RADIOLIB_ERR_NONE) s = chip_.setRxBandwidth(f.rxBandwidthKhz);
+    if (s == RADIOLIB_ERR_NONE) s = Traits::modulation(chip_, f);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setPreambleLength(f.preambleBits);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setSyncWord(const_cast<uint8_t *>(f.syncWord), f.syncBytes);
     if (s == RADIOLIB_ERR_NONE) s = chip_.setDataShaping(f.shaping);

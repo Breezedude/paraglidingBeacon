@@ -39,6 +39,9 @@ class Radio {
   void setAccess(bool lbt, bool flarmOn, bool adslOn);
 
   Result sendFanet(const uint8_t* data, size_t len);
+  // FANET's coding rate, 4/5 to 4/8, for the frames sent from now on. A
+  // receiver reads it from each frame's header, so listening is not affected.
+  void setFanetCodingRate(uint8_t denominator);
 
   // Always on the lower channel, which is where receivers listen for FLARM in
   // the first slot of the second.
@@ -79,6 +82,9 @@ class Radio {
   uint32_t ldrCount()    const { return ldrCount_; }
   uint32_t skippedCount() const { return skipped_; }   // frames over budget
   uint32_t busyCount()    const { return busy_; }      // channel found in use
+  // Percent of the FLARM and ADS-L frames that found the channel in use
+  // lately, see airtime::Load. 0 without listening before talk.
+  uint8_t  loadPercent()  const { return lbt_ ? load_.percent() : 0; }
 
   // How the last frame spent its time, in microseconds: setting the modem up,
   // listening, and the transmit call. The emission begins after the first two
@@ -111,6 +117,7 @@ class Radio {
   bool     ready_      = false;
   int      status_     = 0;
   uint32_t fanetCount_ = 0;
+  uint8_t  fanetCr_    = 5;
   uint32_t flarmCount_ = 0;
   uint32_t adslCount_  = 0;
   uint32_t ldrCount_   = 0;
@@ -120,6 +127,7 @@ class Radio {
 
   airtime::Budget  budget_;
   airtime::OffTime offTime_;
+  airtime::Load    load_;
   bool     lbt_        = false;
   uint32_t reserveUs_  = 0;      // what FANET leaves for FLARM and ADS-L
   uint32_t retryMs_    = 0;

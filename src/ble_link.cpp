@@ -409,6 +409,9 @@ void fillStatus(JsonDocument &doc) {
   doc["r"]   = "status";
   doc["fix"] = st.fix;
   doc["sat"] = st.sats;
+  doc["satU"] = st.satsUsed;
+  doc["lvl"] = st.listenLevel;
+  if (st.neighboursKnown) doc["nb"] = st.neighbours;
   if (st.fix) {
     doc["lat"] = serialized(String(st.lat, 6));
     doc["lon"] = serialized(String(st.lon, 6));
@@ -426,6 +429,7 @@ void fillStatus(JsonDocument &doc) {
   doc["txL"]   = st.ldrTx;        // ADS-L frames on the low data rate channel
   doc["skip"]  = st.txSkipped;    // held back by the airtime account
   doc["busy"]  = st.txBusy;       // channel found in use
+  doc["load"]  = st.load;         // percent of the frames, lately
   doc["fSt"]   = st.flarmState;   // last radio status code
   doc["fV7"]   = st.flarmV7;      // last frame used the newer format
   doc["noMot"] = st.noMotionS;    // seconds since movement
@@ -466,6 +470,7 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     caps.add("flarm");
     caps.add("adsl");
     caps.add("ldr");
+    caps.add("autorx");
     caps.add("idreset");
     caps.add("anyaddr");
     caps.add("rx");

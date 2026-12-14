@@ -34,6 +34,8 @@
 #include "proto/report.h"
 #include "proto/sensor_nmea.h"
 #include "radio.h"
+#include "neighbours.h"
+#include "sats_in_view.h"
 #include "slot_clock.h"
 #include "vario_sensors.h"
 #include "vario_sound.h"
@@ -55,6 +57,7 @@ TinyGPSPlus gps;
 
 uint32_t lastTrackingMs = 0;
 uint32_t lastNameMs     = 0;
+neighbours::Listener fanetNeighbours;
 bool     nameSent       = false;   // since switching on
 uint32_t lastStatusMs   = 0;
 uint32_t lastMotionMs   = 0;
@@ -348,14 +351,13 @@ bool    nmeaTooLong = false;   // the line being read did not fit and is dropped
 uint8_t lowVoltageStrikes = 0;
 bool    lastFrameWasV7    = false;
 
-// Satellites in view per constellation, parsed from GSV. GGA only reports the
-// satellites used in the fix, which is 0 while the receiver is acquiring.
-uint8_t gsvViewSats[4] = {0, 0, 0, 0};     // GP, GL, GA, BD
-bool    gsvViewSeen[4] = {false, false, false, false};
+SatsInView satsView;
 
 #if BENCH_KEYS
 uint32_t benchPressMs  = 0;    // a press asked for over USB, 0 for none
 uint32_t benchPressFor = 0;    // and how long it lasts
+bool     showGsv       = false;
+uint8_t  fakeNeighbours = 0;   // devices to pretend to hear, see debugCommands
 #endif
 
 bool buttonPressed() {
@@ -767,7 +769,8 @@ bool wakeGesture() {
 
   if (!waitForButton(false, 2000)) return false;
   delay(50);
-  if (!waitForButton(true, 800)) return false;
+  // 800 ms here was reported as hard to hit on an X1.
+  if (!waitForButton(true, 1500)) return false;
 
   constexpr uint16_t notes[3] = {880, 1175, 1568};
   constexpr uint16_t hold     = 510;
@@ -948,7 +951,12 @@ enum class GnssPhase : uint8_t {
 // found at one fix a second later on is set up again.
 constexpr uint8_t  kGnssDeafTries   = 3;       // times it is switched off and on
 constexpr uint8_t  kGnssQueryTries  = 4;
-constexpr uint16_t kGnssFixRateMs   = 250;     // what "$PAIR050,250" asks for
+// The fix intervals to ask for, best first. An X1 was seen to refuse 250 ms
+// (result 2) and stay at one fix a second; whether it takes 500 is not known.
+const char *const kGnssRates[]     = {"$PAIR050,250", "$PAIR050,500"};
+constexpr uint16_t kGnssRateMsOf[] = {250, 500};
+constexpr uint8_t  kGnssRateCount  = 2;
+uint8_t gnssRateChoice = 0;
 constexpr uint8_t  kGnssRateRounds  = 3;
 constexpr uint32_t kGnssSlowAfterMs = 15000;   // a second apart for this long
 constexpr uint8_t  kGnssRecoveries  = 3;       // per session, then it is left
@@ -1028,6 +1036,7 @@ void gnssStart() {
   gnssSearchSent = false;
   gnssRateRound  = 0;
   gnssRecovered  = 0;
+  gnssRateChoice = 0;
   gnssDeaf       = 0;
   gnssRateMs     = -1;
 
@@ -1108,6 +1117,8 @@ void gnssTick() {
     case GnssPhase::Setup: {
       const uint8_t steps = kGnssSetupCount + (board().gnssPps != kNoPin ? 1 : 0);
       const char *command = gnssStep < kGnssSetupCount ? kGnssSetup[gnssStep] : kGnssPpsSetup;
+      const bool  isRate  = gnssStep == 1;
+      if (isRate) command = kGnssRates[gnssRateChoice];
       const int   id      = atoi(command + 5);          // "$PAIR050,250" -> 50
 
       const uint32_t wait  = gnssStep == 0 ? kGnssSearchWaitMs : kGnssAckWaitMs;
@@ -1116,6 +1127,11 @@ void gnssTick() {
       const bool answered = gnssSetupTried && gnssAckCommand == id &&
                             gnssAckResult != kGnssAckProcessing;
       const bool givenUp  = gnssSetupTried >= tries && elapsed >= wait;
+      if (answered && isRate && gnssAckResult != 0 && gnssRateChoice + 1 < kGnssRateCount) {
+        ++gnssRateChoice;                       // refused: the next slower one
+        gnssSetupTried = 0;
+        break;
+      }
       if (answered || givenUp) {
         if (answered) gnssSetupResult[gnssStep] = int8_t(gnssAckResult);
         gnssSetupSent[gnssStep] = gnssSetupTried;
@@ -1150,7 +1166,8 @@ void gnssTick() {
       const bool answered = gnssRateMs >= 0;
       const bool givenUp  = gnssQueryTried >= kGnssQueryTries && elapsed >= kGnssAckWaitMs;
       if (answered || givenUp) {
-        if (answered && gnssRateMs != kGnssFixRateMs && ++gnssRateRound < kGnssRateRounds) {
+        if (answered && gnssSetupResult[1] == 0 && gnssRateMs != kGnssRateMsOf[gnssRateChoice] &&
+            ++gnssRateRound < kGnssRateRounds) {
           gnssEnter(GnssPhase::Setup);
           gnssSetupTried = 0;
           gnssStep = 1;
@@ -1159,6 +1176,7 @@ void gnssTick() {
         gnssEnter(GnssPhase::Running);
         gnssRunningSinceMs = millis();
         debugGnssSetup();
+        gnssSend("$PAIR021");     // its firmware, for whoever reads the log
         break;
       }
       if (gnssQueryTried && elapsed < kGnssAckWaitMs) break;
@@ -1183,7 +1201,8 @@ void gnssTick() {
       const bool reporting = now - lastFixMs < 3000;
       const bool slow      = now - lastSubSecondFixMs > kGnssSlowAfterMs &&
                              now - gnssRunningSinceMs > kGnssSlowAfterMs;
-      if (reporting && slow && gnssRecovered < kGnssRecoveries) {
+      // Not a receiver that refused the rate: asking again changes nothing.
+      if (reporting && slow && gnssSetupResult[1] == 0 && gnssRecovered < kGnssRecoveries) {
         ++gnssRecovered;
         gnssRateRound = 0;
         debugLine("gnss at one fix a second, set up again (%u)", unsigned(gnssRecovered));
@@ -1318,29 +1337,23 @@ void pollGnss() {
     if (nmeaLen < sizeof(nmeaLine) - 3) nmeaLine[nmeaLen++] = c;
     else                                nmeaTooLong = true;
     if (c == '\n' && nmeaTooLong) {
+      // The receiver's firmware version is such a line; its beginning is
+      // all the log needs.
+      if (!memcmp(nmeaLine, "$PAIR", 5) && debugOpen()) {
+        debugLine("gnss says %.*s...", int(nmeaLen), nmeaLine);
+      }
       nmeaTooLong = false;
       nmeaLen     = 0;
       continue;
     }
     if (c == '\n') {
-      // $xxGSV,<total>,<msg>,<inview>,... : the view count is repeated in every
-      // message of a group, so it is recorded once per group (msg == 1).
-      if (nmeaLen > 7 && !memcmp(nmeaLine + 3, "GSV", 3)) {
-        nmeaLine[nmeaLen] = '\0';
-        int msg = 0, view = 0;
-        if (sscanf(nmeaLine + 7, "%*d,%d,%d", &msg, &view) == 2) {
-          int idx = -1;
-          if      (nmeaLine[1] == 'G' && nmeaLine[2] == 'P') idx = 0;
-          else if (nmeaLine[1] == 'G' && nmeaLine[2] == 'L') idx = 1;
-          else if (nmeaLine[1] == 'G' && nmeaLine[2] == 'A') idx = 2;
-          else if ((nmeaLine[1] == 'G' && nmeaLine[2] == 'B') ||
-                   (nmeaLine[1] == 'B' && nmeaLine[2] == 'D')) idx = 3;
-          if (idx >= 0 && msg == 1) {
-            gsvViewSats[idx] = uint8_t(view > 255 ? 255 : view);
-            gsvViewSeen[idx] = true;
-          }
-        }
+      nmeaLine[nmeaLen] = '\0';
+      satsView.sentence(nmeaLine, millis());
+#if BENCH_KEYS
+      if (showGsv && nmeaLen > 7 && !memcmp(nmeaLine + 3, "GSV", 3)) {
+        debugLine("%.*s", int(nmeaLen - 2), nmeaLine);
       }
+#endif
       // Whatever the receiver says besides its sentences, for the bench.
       if (nmeaLen > 7 && !memcmp(nmeaLine, "$PAIR", 5) && debugOpen()) {
         int n = 0;
@@ -1450,10 +1463,9 @@ bool haveFix() {
 // Satellites in view (GSV), summed over all constellations. Falls back to the
 // GGA count while no GSV has arrived yet.
 uint8_t satsInView() {
-  if (!(gsvViewSeen[0] || gsvViewSeen[1] || gsvViewSeen[2] || gsvViewSeen[3]))
-    return gps.satellites.isValid() ? uint8_t(gps.satellites.value()) : 0;
-  return uint8_t(gsvViewSats[0] + gsvViewSats[1] +
-                 gsvViewSats[2] + gsvViewSats[3]);
+  const uint32_t now = millis();
+  if (satsView.known(now)) return satsView.total(now);
+  return gps.satellites.isValid() ? uint8_t(gps.satellites.value()) : 0;
 }
 
 // The climb rate to report and to play: the barometer's once it has settled,
@@ -1481,9 +1493,17 @@ void sendFanet() {
   const uint32_t now = millis();
 
   // Full cadence while moving; one frame every ten seconds while lying still,
-  // so a resting pilot stays visible without flooding the band.
+  // so a resting pilot stays visible without flooding the band. In a busy sky
+  // the interval grows, as FANET asks, see airtime::fanetStretch().
+  // From the neighbours counted where there is a count, and from the load
+  // the slotted protocols find, whichever asks for more.
+  const bool    counted = fanetNeighbours.known();
+  const uint8_t nearby  = counted ? fanetNeighbours.count(now) : 0;
+  const uint8_t stretch = std::max(airtime::fanetStretch(radio.loadPercent()),
+                                   neighbours::stretch(nearby, airtime::kStretchMax));
+  const uint32_t trackingMs = uint32_t(cfg.trackMs) * stretch;
   const bool trackingDue = (now - lastTrackingMs) >=
-      (motionActive() ? uint32_t(cfg.trackMs) : kIdleTrackingMs);
+      (motionActive() ? trackingMs : std::max(trackingMs, kIdleTrackingMs));
   // The first one as soon as there is a position: counted from switching on,
   // a pilot with a long interval would stay nameless for that long.
   const bool nameDue = cfg.nameMs && cfg.pilot[0] &&
@@ -1523,6 +1543,7 @@ void sendFanet() {
                                     proto::fanet::Ground::Walking, cfg.online, frame);
   }
 
+  radio.setFanetCodingRate(neighbours::codingRate(counted, nearby));
   const uint32_t txStartMs = millis();
   const Radio::Result r = radio.sendFanet(frame, len);
   debugTx("fanet", r, txStartMs);
@@ -1909,7 +1930,7 @@ void updateLeds() {
 //  delays its beep by the double tap window.
 constexpr uint32_t kShutdownHoldMs = 3000;
 constexpr uint32_t kShortPressMs   = 1000;
-constexpr uint32_t kDoubleTapMs    = 350;
+constexpr uint32_t kDoubleTapMs    = 500;
 
 void announceVario(bool on) {
   if (on) { beep(1000, 60); beep(1500, 60); beep(2000, 90); }
@@ -2082,8 +2103,17 @@ uint32_t lastStatusSentenceMs = 0;
 uint32_t rxFrameCount   = 0;
 uint32_t rxDecodedCount = 0;
 
+// Whether the neighbours can be counted at all: FANET is sent at its full
+// rate, and the radio is not taken by listening for another protocol.
+bool countingNeighbours() {
+  if (!cfg.fanetOn || !radio.ready() || !motionActive()) return false;
+  return cfg.rxOn ? cfg.rxProto == 1 : cfg.autoRx;
+}
+
 Radio::Mode wantedRxMode() {
-  if (!cfg.rxOn) return Radio::Mode::None;
+  if (!cfg.rxOn) {
+    return fanetNeighbours.listening() ? Radio::Mode::Fanet : Radio::Mode::None;
+  }
   switch (cfg.rxProto) {
     case 1:  return Radio::Mode::Fanet;
     case 2:  return Radio::Mode::Adsl;
@@ -2211,6 +2241,18 @@ void continueReplay() {
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi);
 
 void pollRadio() {
+  fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
+#if BENCH_KEYS
+  // Each pretended device sends every ten seconds, and is only heard while
+  // the radio listens.
+  static uint32_t lastFakeMs = 0;
+  static uint8_t  nextFake   = 0;
+  if (fakeNeighbours && millis() - lastFakeMs >= 10000u / fakeNeighbours) {
+    lastFakeMs = millis();
+    nextFake   = uint8_t((nextFake + 1) % fakeNeighbours);
+    if (fanetNeighbours.listening()) fanetNeighbours.heard(0xFC0100u + nextFake, millis());
+  }
+#endif
   const Radio::Mode wanted = wantedRxMode();
   if (radio.listening() != wanted) {
     radio.listen(wanted);
@@ -2224,6 +2266,21 @@ void pollRadio() {
   uint8_t frame[64];
   const size_t len = radio.poll(frame, sizeof(frame));
   if (len == 0) return;
+
+  // Every FANET frame begins with its type and the sender's address. Whoever
+  // sent it is a neighbour, whatever the frame says.
+  if (wanted == Radio::Mode::Fanet && len >= 4) {
+    const bool own = frame[1] == cfg.vendorId &&
+                     (uint16_t(frame[2]) | uint16_t(frame[3]) << 8) == cfg.deviceId;
+    if (!own) {
+      debugLine("fanet heard %02X:%02X%02X type %u, %d dBm", frame[1], frame[3], frame[2],
+                unsigned(frame[0] & 0x3F), int(radio.lastRssi()));
+      fanetNeighbours.heard(uint32_t(frame[1]) << 16 | uint32_t(frame[3]) << 8 | frame[2],
+                            millis());
+    }
+  }
+  // Listening to count is not the pilot asking for traffic.
+  if (!cfg.rxOn) return;
   handleRxFrame(wanted, frame, len, radio.lastRssi());
 }
 
@@ -2365,6 +2422,10 @@ void varioTick() {
 void fillStatus(LiveStatus& st) {
   st.fix        = haveFix();
   st.sats       = satsInView();
+  st.satsUsed   = gps.satellites.isValid() ? uint8_t(gps.satellites.value()) : 0;
+  st.neighbours      = fanetNeighbours.count(millis());
+  st.listenLevel     = uint8_t(fanetNeighbours.level());
+  st.neighboursKnown = fanetNeighbours.known();
   const gnss::Position& fix = gnssFilter.position();
   st.lat        = fix.latitude;
   st.lon        = fix.longitude;
@@ -2381,6 +2442,7 @@ void fillStatus(LiveStatus& st) {
   st.ldrTx      = radio.ldrCount();
   st.txSkipped  = radio.skippedCount();
   st.txBusy     = radio.busyCount();
+  st.load       = radio.loadPercent();
   st.flarmState = radio.lastStatus();
   st.flarmV7    = lastFrameWasV7;
   st.motionOk   = motionSensing();
@@ -2468,6 +2530,12 @@ void printBanner() {
   formatGnssSetup(setup, sizeof(setup));
   Serial.printf("GNSS     : %s, setup %s\r\n",
                 gnssPhase == GnssPhase::Running ? "running" : "starting", setup);
+  Serial.printf("In view  : %u", unsigned(satsInView()));
+  for (uint8_t s = 0; s < SatsInView::kSystems; ++s) {
+    const unsigned n = satsView.count(s, millis());
+    if (n) Serial.printf(", %s %u", SatsInView::name(s), n);
+  }
+  Serial.printf("\r\n");
 #if BENCH_KEYS
   Serial.printf("Bench    : keys enabled (? lists them), NOT A RELEASE BUILD\r\n");
 #endif
@@ -2484,7 +2552,7 @@ void debugStatus() {
   const uint32_t now = millis();
   const gnss::Position& fix = gnssFilter.position();
   debugLine("st fix %d sat %u/%u hdop %.1f ghz %u sync %d pps %u air %d moving %d bat %.2f "
-            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu airtime %ld",
+            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu load %u nb %u lvl %u airtime %ld",
             haveFix(), gps.satellites.isValid() ? unsigned(gps.satellites.value()) : 0U,
             unsigned(satsInView()), gps.hdop.isValid() ? gps.hdop.hdop() : 0.0,
             (lastSubSecondFixMs && now - lastSubSecondFixMs < 5000) ? 4U : 1U,
@@ -2494,6 +2562,8 @@ void debugStatus() {
             (unsigned long)radio.fanetCount(), (unsigned long)radio.flarmCount(),
             (unsigned long)radio.adslCount(), (unsigned long)radio.ldrCount(),
             (unsigned long)radio.skippedCount(), (unsigned long)radio.busyCount(),
+            unsigned(radio.loadPercent()), unsigned(fanetNeighbours.count(now)),
+            unsigned(fanetNeighbours.level()),
             (long)radio.airtimeLeftMs());
 }
 
@@ -2605,6 +2675,18 @@ void debugCommands() {
       case 't':
         injectTestFrames();
         break;
+      case 'g':
+        showGsv = !showGsv;
+        break;
+      case 'R':
+        cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved
+        fanetNeighbours.forget();
+        debugLine("receiving for the pilot %d", int(cfg.rxOn));
+        break;
+      case 'n':
+        fakeNeighbours = fakeNeighbours == 0 ? 4 : fakeNeighbours == 4 ? 25 : 0;
+        debugLine("pretending %u FANET devices", unsigned(fakeNeighbours));
+        break;
       case 'p':
       case 'P':
         benchPressFor = key == 'P' ? 5000 : 150;
@@ -2645,7 +2727,7 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, "
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, n = 4, 25, no FANET devices, "
                   "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:

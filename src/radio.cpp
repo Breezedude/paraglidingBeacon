@@ -88,8 +88,8 @@ const FskSettings kLdr = {kLdrFrequency, kLdrBitrate, kLdrDeviation, kLdrBandwid
 const uint32_t kFlarmCostUs = airtime::fskUs(kFlarmAirBytes, kFskPreamble, 8, 100000);
 const uint32_t kAdslCostUs  = airtime::fskUs(kAdslAirBytes, kFskPreamble, 8, 100000);
 
-uint32_t fanetCostUs(size_t len) {
-  return airtime::loraUs(len, kFanetSpreading, 250000, kFanetCodingRate, kFanetPreamble);
+uint32_t fanetCostUs(size_t len, uint8_t codingRate) {
+  return airtime::loraUs(len, kFanetSpreading, 250000, codingRate, kFanetPreamble);
 }
 
 // What FANET leaves in the account for each second of FLARM and ADS-L, so
@@ -170,6 +170,7 @@ bool Radio::apply(Mode mode, float frequencyMhz) {
     case Mode::Fanet: {
       LoraSettings lora = kFanet;
       lora.frequencyMhz = frequencyMhz;
+      lora.codingRate   = fanetCr_;
       status_ = chip_->applyLora(lora, power_);
       break;
     }
@@ -287,6 +288,9 @@ Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len, uin
   const bool clear = !lbt_ || channelClear();
   listenUs_ = micros() - listenStartUs;
   txUs_     = 0;
+  // The slotted protocols only: their attempts come at random moments of a
+  // slot everybody shares, which makes them a fair sample of it.
+  if (lbt_ && (mode == Mode::Flarm || mode == Mode::Adsl)) load_.sample(!clear);
   if (!clear) {
     ++busy_;
     switch (mode) {
@@ -312,9 +316,17 @@ Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len, uin
   return status_ == RADIOLIB_ERR_NONE ? Result::Sent : Result::Failed;
 }
 
+void Radio::setFanetCodingRate(uint8_t denominator) {
+  if (denominator < 5 || denominator > 8 || denominator == fanetCr_) return;
+  fanetCr_ = denominator;
+  if (mode_ == Mode::Fanet) mode_ = Mode::None;      // the modem is set again
+  // A receiver that runs does not need the new rate, but would hold the old
+  // settings for the next frame sent; that one sets the modem anyway.
+}
+
 Radio::Result Radio::sendFanet(const uint8_t* data, size_t len) {
   // FANET is the one that gives way: it leaves room for the slotted frames.
-  const Result r = send(Mode::Fanet, kFanetFrequency, data, len, fanetCostUs(len), reserveUs_);
+  const Result r = send(Mode::Fanet, kFanetFrequency, data, len, fanetCostUs(len, fanetCr_), reserveUs_);
   if (r == Result::Sent) ++fanetCount_;
   resumeReceive();
   return r;

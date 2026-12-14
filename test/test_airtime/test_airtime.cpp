@@ -240,6 +240,31 @@ void test_off_time_across_the_wrap() {
   TEST_ASSERT_EQUAL_UINT32(100 - 0x20, off.waitMs(0x10, 1));
 }
 
+void test_load_says_nothing_before_it_knows() {
+  Load load;
+  for (int i = 0; i < 15; ++i) load.sample(true);
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent());
+  load.sample(true);
+  TEST_ASSERT_EQUAL_UINT8(100, load.percent());
+}
+
+void test_load_follows_the_channel() {
+  Load load;
+  for (int i = 0; i < 400; ++i) load.sample(i % 4 == 0);       // a quarter busy
+  TEST_ASSERT_UINT8_WITHIN(4, 25, load.percent());
+  for (int i = 0; i < 400; ++i) load.sample(false);            // and empty again
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent());
+}
+
+void test_fanet_interval_grows_with_the_load() {
+  TEST_ASSERT_EQUAL_UINT8(1, fanetStretch(0));
+  TEST_ASSERT_EQUAL_UINT8(1, fanetStretch(17));      // nine neighbours
+  TEST_ASSERT_EQUAL_UINT8(2, fanetStretch(18));      // ten
+  TEST_ASSERT_EQUAL_UINT8(3, fanetStretch(35));      // twenty
+  TEST_ASSERT_EQUAL_UINT8(kStretchMax, fanetStretch(100));
+  TEST_ASSERT_EQUAL_UINT8(10, neighboursFromLoad(18));
+}
+
 void setUp() {}
 void tearDown() {}
 
@@ -260,6 +285,9 @@ int main() {
   RUN_TEST(test_three_protocols_fit_for_a_whole_flight);
   RUN_TEST(test_booking_the_call_instead_of_the_frame_starves_fanet);
   RUN_TEST(test_fanet_every_second_beside_the_others_is_thinned_out);
+  RUN_TEST(test_load_says_nothing_before_it_knows);
+  RUN_TEST(test_load_follows_the_channel);
+  RUN_TEST(test_fanet_interval_grows_with_the_load);
   RUN_TEST(test_off_time);
   RUN_TEST(test_off_time_across_the_wrap);
   return UNITY_END();

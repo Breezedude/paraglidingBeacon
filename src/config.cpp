@@ -92,7 +92,7 @@ void cfgSetDefaults() {
   cfg.adslTable = identity::kTableOgn;
   cfg.gnssVrtc = true;    // keep the GNSS RTC alive in system-off: the
                           // ephemeris is lost on power-off either way
-  cfg.trackMs = 2000;
+  cfg.trackMs = 5000;
   cfg.nameMs  = 60000;
   cfg.txPower = 14;
 
@@ -107,6 +107,7 @@ void cfgSetDefaults() {
   // Reception is off by default. Listening keeps the radio powered
   // continuously, which is the single largest draw on this board.
   cfg.rxOn    = false;
+  cfg.autoRx  = true;
   cfg.rxProto = 0;
 }
 
@@ -138,6 +139,7 @@ void cfgToJson(JsonObject o) {
   o["lbt"]      = cfg.lbt;
   o["vario"]    = cfg.vario;
   o["rxOn"]     = cfg.rxOn;
+  o["autoRx"]   = cfg.autoRx;
   o["rxProto"]  = cfg.rxProto;
 }
 
@@ -234,10 +236,11 @@ bool cfgApplyJson(JsonObjectConst o) {
   }
   if (o["adslTable"].is<int>()) cfg.adslTable = (uint8_t)constrain((int)o["adslTable"], 0, 63);
   if (o["gnssVrtc"].is<bool>()) cfg.gnssVrtc = jsonBool(o["gnssVrtc"]);
-  if (o["trackMs"].is<int>())  cfg.trackMs  = constrain((int)o["trackMs"], 1000, 60000);
+  if (o["trackMs"].is<int>())  cfg.trackMs  = constrain((int)o["trackMs"], 5000, 60000);
   if (o["nameMs"].is<int>())   cfg.nameMs   = constrain((int)o["nameMs"], 0, 2000000);
   if (o["txPower"].is<int>())  cfg.txPower  = constrain((int)o["txPower"], -9, 22);
   if (!o["rxOn"].isNull())     cfg.rxOn     = jsonBool(o["rxOn"]);
+  if (!o["autoRx"].isNull())   cfg.autoRx   = jsonBool(o["autoRx"]);
   if (!o["lbt"].isNull())      cfg.lbt      = jsonBool(o["lbt"]);
   if (!o["vario"].isNull())    cfg.vario    = jsonBool(o["vario"]);
   if (o["rxProto"].is<int>())  cfg.rxProto  = (uint8_t)constrain((int)o["rxProto"], 0, 2);
