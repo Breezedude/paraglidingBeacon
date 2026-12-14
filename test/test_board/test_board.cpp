@@ -3,6 +3,8 @@
 
 #include <unity.h>
 
+#include <initializer_list>
+
 #include "board.h"
 
 using boards::classifyRadioReply;
@@ -21,7 +23,30 @@ void test_other_lr11x0_variants() {
   TEST_ASSERT_EQUAL(int(RadioChip::LR1110), int(classifyRadioReply(lr1121)));
 }
 
-void test_lr2021_with_and_without_status() {
+// The LR2021 leads its answer with two status bytes, where the LR11x0 has
+// one. Whatever they hold, the firmware version behind them decides.
+void test_lr2021_behind_two_status_bytes() {
+  for (unsigned s1 = 0; s1 < 256; s1 += 5) {
+    for (unsigned s2 = 0; s2 < 256; ++s2) {
+      const uint8_t reply[5] = {uint8_t(s1), uint8_t(s2), 0x01, 0x18, 0x00};
+      TEST_ASSERT_EQUAL(int(RadioChip::LR2021), int(classifyRadioReply(reply)));
+    }
+  }
+  // A second status byte that looks like an LR11x0 hardware version is the
+  // case that went wrong.
+  const uint8_t tricky[5] = {0x05, 0x22, 0x01, 0x18, 0x00};
+  TEST_ASSERT_EQUAL(int(RadioChip::LR2021), int(classifyRadioReply(tricky)));
+}
+
+// Every LR11x0 firmware there is has a major below 0x10 in that place.
+void test_lr1110_firmware_versions_stay_lr1110() {
+  for (uint8_t major : {0x01, 0x03, 0x04, 0x0F}) {
+    const uint8_t reply[5] = {0x07, 0x22, 0x01, major, 0x08};
+    TEST_ASSERT_EQUAL(int(RadioChip::LR1110), int(classifyRadioReply(reply)));
+  }
+}
+
+void test_lr2021_with_one_status_byte_or_none() {
   const uint8_t withStatus[5]    = {0x04, 0x01, 0x18, 0x00, 0x00};
   const uint8_t withoutStatus[5] = {0x01, 0x18, 0x00, 0x00, 0x00};
   TEST_ASSERT_EQUAL(int(RadioChip::LR2021), int(classifyRadioReply(withStatus)));
@@ -58,7 +83,9 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(test_lr1110_as_seen_on_the_t1000e);
   RUN_TEST(test_other_lr11x0_variants);
-  RUN_TEST(test_lr2021_with_and_without_status);
+  RUN_TEST(test_lr2021_behind_two_status_bytes);
+  RUN_TEST(test_lr1110_firmware_versions_stay_lr1110);
+  RUN_TEST(test_lr2021_with_one_status_byte_or_none);
   RUN_TEST(test_silence_is_unknown);
   RUN_TEST(test_flash_sizes);
   RUN_TEST(test_no_flash);

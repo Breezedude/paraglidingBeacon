@@ -6,12 +6,19 @@
 namespace boards {
 
 RadioChip classifyRadioReply(const uint8_t reply[5]) {
-  // LR11x0: hardware version 0x2X and a known chip type, after the status.
+  // LR2021: firmware 1.x after a status of two bytes, which is what the chip
+  // sends. Looked for first: its second status byte can be anything, also
+  // something that reads as an LR11x0 hardware version, but no LR11x0 has a
+  // firmware 0x10 or above in the place where the LR2021 has its minor.
+  if (reply[2] == 0x01 && reply[3] >= 0x10 && reply[3] <= 0x3F) return RadioChip::LR2021;
+
+  // LR11x0: hardware version 0x2X and a known chip type, after one status
+  // byte.
   if ((reply[1] & 0xF0) == 0x20 && reply[2] >= 0x01 && reply[2] <= 0x03) {
     return RadioChip::LR1110;
   }
-  // LR2021: firmware 1.x, after the status or, should its framing differ,
-  // without one.
+
+  // LR2021 once more, should it ever answer with one status byte or none.
   if (reply[1] == 0x01 && reply[2] >= 0x10 && reply[2] <= 0x3F) return RadioChip::LR2021;
   if (reply[0] == 0x01 && reply[1] >= 0x10 && reply[1] <= 0x3F) return RadioChip::LR2021;
   return RadioChip::Unknown;

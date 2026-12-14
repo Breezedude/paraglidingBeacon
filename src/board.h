@@ -113,12 +113,14 @@ namespace boards {
 //
 //   LR11x0   status, hardware version (0x2X), chip type (1 = LR1110,
 //            2 = LR1120, 3 = LR1121), firmware major, minor
-//   LR2021   status, firmware major, minor; the only version documented is
-//            1.24 (0x01 0x18)
+//   LR2021   two status bytes, firmware major, minor; the only version
+//            documented is 1.24 (0x01 0x18)
 //
 // Both read the same way: the command is written in one SPI transaction and
-// the answer clocked out in the next, led by a status byte. The LR2021 is also
-// accepted without the status byte in case its framing differs.
+// the answer clocked out in the next, led by the status, one byte on the
+// LR11x0 and two on the LR2021. Up to 0.5.2 one was assumed for both, which
+// put the LR2021's version a byte further on than it was looked for: an X1
+// was taken for a T1000-E and run with its pins.
 RadioChip classifyRadioReply(const uint8_t reply[5]);
 
 // Capacity from a JEDEC ID (manufacturer, memory type, capacity code), 0 if

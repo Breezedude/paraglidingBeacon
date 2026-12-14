@@ -120,6 +120,11 @@ Good to know:
 
 - **No drive?** Try the double connection again and hold the button a little
   longer.
+- **The drive does not take the file?** A device whose bootloader was replaced,
+  for Bluetooth updates of Meshtastic for one, may refuse it. Put the original
+  bootloader back as Seeed describes for the
+  [T1000-E](https://wiki.seeedstudio.com/sensecap_t1000_e/), then install as
+  above.
 - **Not sure which file?** Open `INFO_UF2.TXT` on the drive. `SoftDevice: S140
   7.3.0` means `firmware.uf2`; anything else means `firmware-full.uf2`.
 - **The bootloader stays as it is.** Unlike some other firmware, this one needs

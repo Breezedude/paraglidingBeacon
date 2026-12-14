@@ -209,8 +209,17 @@ haptic driver. Nothing may touch those pins before the board is known.
 The radio answers first. `boardDetect()` pulses its reset, waits for BUSY and
 sends GetVersion (`01 01`) on the shared SPI pins, before `boardInit()`
 configures anything else. The LR1110 replies `stat 22 01 03 07` (hardware,
-use case, firmware), the LR2021 `stat 01 18`. Anything that is not an LR2021
-is taken for a T1000-E, the board that existed first. The external flash is
+use case, firmware), the LR2021 `stat stat 01 18`: its status is two bytes
+where the LR1110 has one. Anything that is not an LR2021 is taken for a
+T1000-E, the board that existed first.
+
+Up to 0.5.2 the LR2021's version was looked for behind one status byte, a byte
+too early, so an X1 was taken for a T1000-E and run with its pins: the GNSS
+held in reset, the sensor bus on the wrong lines, the driver for the wrong
+radio. The first report from a real X1 was a device that did not start and
+was reset by the watchdog once a minute. The framing is taken from RadioLib's
+LR2021 driver; what the chip in the X1 actually answers is in the start-up
+text on the USB port (`radio reply`), and still to be seen. The external flash is
 asked for its JEDEC id in the same pass, which gives its size; the result is
 in the serial log and in `hello`.
 
@@ -535,6 +544,8 @@ client                                   device
   so. While a request waits, a press means "let it in" and nothing else, which
   is why the wait is short. A new request may follow at once.
 - The press is acted on as it goes down, not on release, with a click at once.
+  It does nothing else, however long it is held: holding it until the melody
+  used to switch the beacon off.
   The key is sent before it is written to flash, which takes a good part of a
   second; were that write lost, the client would only be asked for the button
   again.
@@ -841,10 +852,48 @@ firmware left behind:
 
 The receiver answers each command with `$PAIR001,<command>,<result>`, `0`
 for done. A setting is sent again every 300 ms until its answer is in, up to
-ten times: sent blind, the list was once seen to leave the receiver at one fix
-a second with its default sentences. What became of each is in the start-up
-text on the USB port, for example `setup 066:0 050:0 062:0 ...`, with `-1` for
-no answer and `x3` behind a command that had to be sent three times.
+ten times. What became of each is in the start-up text on the USB port, for
+example `setup 066:0 050:0 062:0 ... rate:250`, with `-1` for no answer and
+`x3` behind a command that had to be sent three times.
+
+**The receiver falls asleep if it is not talked to.** Without `$PAIR382,1`
+within about a second of its start it still reports once a second, but hears
+nothing for some twelve seconds. Measured on a T1000-E, ten starts each, off
+the normal way in between:
+
+| First command after power-up | Heard |
+|---|---|
+| after 0.1 s | 10 of 10 |
+| after 1 s | 3 of 10 |
+
+Up to 0.5.2 the receiver was switched on early in `setup()`, which then took
+another second for the radio, Bluetooth and the melody. One normal start in
+four sent every setting to a receiver that did not hear it, which then stayed
+at one fix a second for the session. `gnssStart()` is therefore the last thing
+in `setup()`, and nothing that takes time may go behind it.
+
+**It restarts on `$PAIR066`**, the command that sets the constellations; the
+answer comes after the restart, some 300 ms later. Sent again before that, the
+command only causes the next restart. The receiver forgets the setting
+whenever it is switched off.
+
+The start goes like this:
+
+1. `$PAIR382,1`, the lock against sleeping
+2. `$PAIR067` asks what the receiver searches for. No answer means that it does
+   not hear: its supply is switched off and on, three times at most (`gnss does
+   not hear` on the USB port). If it is not all four constellations, `$PAIR066`
+   is sent, and the start begins again at 1 as soon as the answer is in.
+3. the fix rate and the sentences
+4. `$PAIR051` reads the fix interval back. If it is not 250 ms, step 3 runs
+   again; `rate:` in the start-up text is what the receiver said.
+
+That takes 2.5 s. 15 normal starts and 12 restarts in a row came out right.
+
+While running, a receiver whose fix times are a second apart for 15 s is set
+up again from step 1, three times a session at most (`again:` in the start-up
+text, `gnss at one fix a second` on the USB port). Everything the receiver says
+besides its sentences is printed there as well (`gnss says`).
 
 Until the receiver knows the time, its fixes are not on the quarter seconds
 (`.012`, `.262`, ...). None of them is on the full second then, so the clock
@@ -1357,7 +1406,11 @@ The bench build, `pio run -e t1000e-bench` (`-DBENCH_KEYS=1`), takes single
 keys, and says so in its start-up text. `a` switches Force air on and off, the
 same switch as in the page's debug console, `f` steps the FLARM format through
 V6, V7, alternating and back to the configured one, and `?` lists the keys.
-Neither is stored.
+Neither is stored. `p` is a short press on the button, `x` switches the device
+off, `o` on again while it is charging, and `r` restarts it. Four keys bring
+about faults to see them dealt with: `1` sets the satellite receiver to one fix
+a second, `c` to GPS alone, `d` leaves it alone after switching it on until it
+sleeps, and `h` hangs the device as if in the start of the sensors.
 
 `t` feeds test traffic through the receive path: an aircraft for FANET, for
 each FLARM format and for ADS-L, at known offsets from the beacon's own
@@ -1366,6 +1419,21 @@ encoders and handled like received ones, so the sentences a navigation app
 gets for them can be checked without a second transmitter
 (`tools/check_ble_nmea.py` reads them as such an app would). It does not
 exercise the radio's receiver.
+
+**A start that hangs.** Each part of the start leaves its name in a register
+(`enterStage()` in `main.cpp`), and a timer restarts the device when the
+sensors, the radio or another part takes longer than twenty seconds. The
+watchdog would do that too, but the register does not survive its reset. The
+next start flickers red for a few seconds and says where the last one stopped,
+to whoever has the port open then and again in the start-up text:
+
+```
+Watchdog : the last start hung in 'sensors', 2 in a row; starting without sensors
+```
+
+After two in a row at the sensors or the radio the start does without that
+part, so that a device with one part that does not
+answer comes up and can be asked. Half a minute of running clears the count.
 
 `tools/measure_timing.py` reads these lines, corrects the computer's clock by
 NTP, and reports how long the position sentence takes and where in the true
@@ -1831,9 +1899,10 @@ would need protocol version 1, which Issue 1 receivers cannot read.
   bits that start two bits into `55 99`, so the radio can synchronise on those
   alone and the next 32 bits tell the two apart; the receiver then shifts the
   bits into place and checks the CRC of whichever it is.
-- The MeshTracker X1 support has not run on a device. The pins come from a
-  third-party board definition; the LR2021 reply that selects the board is
-  taken from its data sheet.
+- The MeshTracker X1 support has not been seen running. The first try on a
+  device failed on the board detection, see
+  [Telling the boards apart](#telling-the-boards-apart); whether the fix is
+  all it needs is open. The pins come from a third-party board definition.
 - On the T1000-E the vario follows the GNSS climb, several seconds late.
 - The vario pitches have not been tuned on the piezo, and the sink alarm has
   not been heard in flight.

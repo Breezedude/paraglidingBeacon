@@ -141,6 +141,151 @@ void debugTx(const char *what, Radio::Result r, uint32_t startMs) {
 bool shuttingDown = false;
 bool wakeConfirmed = false;
 
+// ---------------------------------------------------------------------------
+//  Where a start got stuck
+// ---------------------------------------------------------------------------
+//  A part that does not answer can hold the start up for good: the watchdog
+//  resets the device after a minute, the start hangs at the same place again,
+//  and from outside it looks dead. So each part of the start leaves its name
+//  in a register, and a timer restarts the device when a part takes longer
+//  than twenty seconds. The next start knows where the last one stopped, says
+//  so on the USB port, and after two in a row does without that part: a beacon
+//  without its sensors or without its radio can at least say what is wrong.
+enum class Stage : uint8_t {
+  None, Board, Config, Battery, Gnss, Sensors, Radio, Bluetooth, Loop
+};
+
+void watchdogFeed();   // defined further down, with the watchdog
+
+const char *stageName(Stage s) {
+  switch (s) {
+    case Stage::Board:     return "board detection";
+    case Stage::Config:    return "configuration";
+    case Stage::Battery:   return "battery";
+    case Stage::Gnss:      return "gnss";
+    case Stage::Sensors:   return "sensors";
+    case Stage::Radio:     return "radio";
+    case Stage::Bluetooth: return "bluetooth";
+    case Stage::Loop:      return "main loop";
+    default:               return "nothing";
+  }
+}
+
+Stage   hungStage  = Stage::None;   // where the last start stopped, if it did
+uint8_t hungCount  = 0;             // watchdog resets in a row
+Stage   skipStage  = Stage::None;   // the part this start does without
+bool    stageCleared = false;
+uint8_t stageKept    = 0;             // the register as this start found it
+
+// The register survives a restart by software, but not one by the watchdog:
+// tried on a T1000-E, it reads zero after that. So the parts of the start that
+// can hang are timed by a timer of their own, which restarts the device with
+// the register intact, and in a third of the time.
+constexpr uint32_t kStageTimeoutS = 20;
+
+void stageTimer(bool on) {
+  NRF_TIMER4->TASKS_STOP  = 1;
+  NRF_TIMER4->TASKS_CLEAR = 1;
+  NRF_TIMER4->EVENTS_COMPARE[0] = 0;
+  if (!on) {
+    NRF_TIMER4->INTENCLR = TIMER_INTENCLR_COMPARE0_Msk;
+    NVIC_DisableIRQ(TIMER4_IRQn);
+    return;
+  }
+  NRF_TIMER4->MODE      = TIMER_MODE_MODE_Timer << TIMER_MODE_MODE_Pos;
+  NRF_TIMER4->BITMODE   = TIMER_BITMODE_BITMODE_32Bit << TIMER_BITMODE_BITMODE_Pos;
+  NRF_TIMER4->PRESCALER = 9;                                // 31250 a second
+  NRF_TIMER4->CC[0]     = kStageTimeoutS * 31250UL;
+  NRF_TIMER4->INTENSET  = TIMER_INTENSET_COMPARE0_Msk;
+  NVIC_SetPriority(TIMER4_IRQn, 3);                         // above what may hang
+  NVIC_ClearPendingIRQ(TIMER4_IRQn);
+  NVIC_EnableIRQ(TIMER4_IRQn);
+  NRF_TIMER4->TASKS_START = 1;
+}
+
+// The register is the SoftDevice's once that runs.
+void retainedWrite(uint8_t value) {
+  uint8_t sd = 0;
+  (void)sd_softdevice_is_enabled(&sd);
+  if (sd) {
+    sd_power_gpregret_clr(1, 0xFF);
+    sd_power_gpregret_set(1, value);
+  } else {
+    NRF_POWER->GPREGRET2 = value;
+  }
+}
+
+// Low four bits the stage, the three above them the resets in a row.
+void enterStage(Stage s) {
+  retainedWrite(uint8_t(uint8_t(s) | (hungCount << 4)));
+  // Not while waiting for the button or a cable, which may take for ever, and
+  // not in the main loop, which the watchdog looks after.
+  stageTimer(s == Stage::Board || s == Stage::Config || s == Stage::Sensors ||
+             s == Stage::Radio || s == Stage::Bluetooth);
+}
+
+bool skipping(Stage s) { return skipStage == s; }
+
+// First thing in setup(). The reset reason comes from the core, which has
+// read and cleared the register by then.
+void stageBegin() {
+  const bool    watchdog = (readResetReason() & POWER_RESETREAS_DOG_Msk) != 0;
+  const bool    software = (readResetReason() & POWER_RESETREAS_SREQ_Msk) != 0;
+  const uint8_t kept     = uint8_t(NRF_POWER->GPREGRET2);
+  const Stage   last     = Stage(kept & 0x0F);
+  stageKept = kept;
+  if (watchdog) {
+    // The register is lost with this one. The start has its own timer, so it
+    // was the main loop.
+    hungStage = Stage::Loop;
+    hungCount = 1;
+  } else if (software && (last == Stage::Board || last == Stage::Config ||
+                          last == Stage::Sensors || last == Stage::Radio ||
+                          last == Stage::Bluetooth)) {
+    // Nothing restarts the device on purpose in the middle of these.
+    hungStage = last;
+    hungCount = uint8_t(((kept >> 4) & 0x07) + 1);
+    if (hungCount > 7) hungCount = 7;
+    // Bluetooth is not among them: too much of the rest talks to it.
+    const bool optional = hungStage == Stage::Sensors || hungStage == Stage::Radio;
+    if (hungCount >= 2 && optional) skipStage = hungStage;
+  }
+  enterStage(Stage::Board);
+}
+
+// After a start that hung: a red flicker, and a line on the USB port for
+// whoever opens it within a few seconds. Later than this the start may hang
+// again before anything can be said.
+void stageReport() {
+  if (hungStage == Stage::None) return;
+  const uint32_t start = millis();
+  uint8_t said = 0;
+  while (millis() - start < 6000 && said < 3) {
+    watchdogFeed();
+    digitalWrite(board().ledRed, ((millis() / 80) & 1) ? HIGH : LOW);
+    if (Serial.dtr()) {
+      Serial.printf("\r\nWatchdog : the last start hung in '%s', %u in a row%s%s\r\n",
+                    stageName(hungStage), unsigned(hungCount),
+                    skipStage != Stage::None ? "; starting without " : "",
+                    skipStage != Stage::None ? stageName(skipStage) : "");
+      Serial.flush();
+      ++said;
+      delay(700);
+    }
+    delay(20);
+  }
+  digitalWrite(board().ledRed, LOW);
+}
+
+// Half a minute of running clears the count: the next watchdog reset is a
+// first one again.
+void stageTick() {
+  if (stageCleared || millis() < 30000) return;
+  stageCleared = true;
+  hungCount    = 0;
+  enterStage(Stage::Loop);
+}
+
 // Everything transmitted comes from the filter rather than straight from the
 // parser, so a jump or an altitude spike never reaches the air. Its climb rate
 // comes from the smoothed altitude and is what a board without a barometer
@@ -208,7 +353,17 @@ bool    lastFrameWasV7    = false;
 uint8_t gsvViewSats[4] = {0, 0, 0, 0};     // GP, GL, GA, BD
 bool    gsvViewSeen[4] = {false, false, false, false};
 
-bool buttonPressed() { return digitalRead(PIN_BUTTON) == HIGH; }
+#if BENCH_KEYS
+uint32_t benchPressMs  = 0;    // a press asked for over USB, 0 for none
+uint32_t benchPressFor = 0;    // and how long it lasts
+#endif
+
+bool buttonPressed() {
+#if BENCH_KEYS
+  if (benchPressMs && millis() - benchPressMs < benchPressFor) return true;
+#endif
+  return digitalRead(PIN_BUTTON) == HIGH;
+}
 
 // ---------------------------------------------------------------------------
 //  LED effects
@@ -474,7 +629,8 @@ void waitForButtonRelease() {
 // Puts every part of the board into the state it should have while off.
 void shutDownBoard() {
   gnssStop(cfg.gnssVrtc);
-  radio.shutdown();
+  // Putting the radio to sleep means starting it, which is what hung.
+  if (!skipping(Stage::Radio)) radio.shutdown();
 
   // Sensors. Starting the bus enabled the pull-ups on both of its lines, and
   // with the sensors unpowered they would go on feeding them through their
@@ -669,6 +825,11 @@ void chargingIdle(bool announce) {
       if (wakeGesture()) return;
       waitForButtonRelease();
     }
+#if BENCH_KEYS
+    while (Serial.available() > 0) {
+      if (Serial.read() == 'o') return;      // switched on from the bench
+    }
+#endif
     delay(20);
   }
 }
@@ -710,6 +871,11 @@ const char *const kGnssSetup[] = {
     // Four constellations rather than GPS alone. More satellites in view is
     // what makes the difference to time to first fix and to holding a fix
     // under a wing.     GPS GLO GAL BDS QZSS NAVIC
+    //
+    // The receiver restarts when it gets this command, and forgets what came
+    // just before or after it, the lock against sleeping included. So it is
+    // only sent when the receiver is not searching for all four already, see
+    // GnssPhase::Query, and everything else is sent after the restart.
     "$PAIR066,1,1,1,1,0,0",
 
     // Four positions a second. ADS-L may carry a position at most 500 ms old
@@ -744,6 +910,10 @@ constexpr uint32_t kGnssCommandGapMs = 40;
 // seen to go unheard on some starts, leaving the receiver at one fix a second
 // with its default sentences. A command without an answer is sent again.
 constexpr uint32_t kGnssAckWaitMs     = 300;
+// The constellations are answered after the restart they cause, some 300 ms
+// later. Sent again before that answer is in, the command causes the next
+// restart, and so on until the tries are used up.
+constexpr uint32_t kGnssSearchWaitMs  = 2000;
 constexpr uint8_t  kGnssSetupTries    = 10;
 constexpr int8_t   kGnssNoAnswer      = -1;
 constexpr int      kGnssAckProcessing = 1;   // result 1: wait for the next one
@@ -757,8 +927,40 @@ int     gnssAckResult   = -1;
 // Bringing the receiver up takes about two seconds of mostly waiting, so it
 // is stepped from the main loop instead of holding up the start.
 enum class GnssPhase : uint8_t {
-  Off, PowerUp, WakePulse, Settle, LockSleep, Setup, Running, PowerDown
+  Off, PowerUp, WakePulse, Settle, LockSleep, Query, Setup, Verify, Running, PowerDown
 };
+
+// A receiver that is not told to stay awake ($PAIR382) within about a second
+// of starting goes to sleep. It still reports once a second then, but hears
+// nothing for some twelve seconds. Measured on a T1000-E: talked to from 0.1 s
+// after power-up it heard every one of 10 starts, talked to from 1 s on, 3.
+// Up to 0.5.2 the receiver was switched on early in setup(), which then went
+// on for a second with the radio, Bluetooth and the melody. One start in four
+// sent all settings to a receiver that did not hear them, and it stayed at
+// one fix a second for the whole session.
+//
+// Hence: the receiver is started last, so that the loop can talk to it at
+// once. It restarts on the command that sets the constellations, and has to
+// be told again to stay awake as soon as it answers. It is asked what it
+// searches for ($PAIR067) first, and the command only sent when needed. One
+// that does not hear is switched off and on rather than talked to blindly.
+// The fix rate is read back at the end ($PAIR051), and a receiver that is
+// found at one fix a second later on is set up again.
+constexpr uint8_t  kGnssDeafTries   = 3;       // times it is switched off and on
+constexpr uint8_t  kGnssQueryTries  = 4;
+constexpr uint16_t kGnssFixRateMs   = 250;     // what "$PAIR050,250" asks for
+constexpr uint8_t  kGnssRateRounds  = 3;
+constexpr uint32_t kGnssSlowAfterMs = 15000;   // a second apart for this long
+constexpr uint8_t  kGnssRecoveries  = 3;       // per session, then it is left
+
+int      gnssSearch[4]      = {-1, -1, -1, -1};   // GPS, GLONASS, Galileo, BeiDou
+bool     gnssSearchSent     = false;   // the constellations were set this start
+int      gnssRateMs         = -1;      // fix interval as the receiver states it
+uint8_t  gnssQueryTried     = 0;
+uint8_t  gnssDeaf           = 0;       // starts in a row in which it did not hear
+uint8_t  gnssRateRound      = 0;
+uint8_t  gnssRecovered      = 0;       // times it was set up again
+uint32_t gnssRunningSinceMs = 0;
 
 // A receiver that runs sends sentences all the time, with a fix or without.
 // One that has sent nothing for this long has stopped, and nothing but taking
@@ -789,10 +991,16 @@ void formatGnssSetup(char *out, size_t cap) {
       n += size_t(snprintf(out + n, cap - n, "x%u", gnssSetupSent[i]));
     }
   }
+  // The fix interval the receiver states, -1 if it did not say, and how often
+  // it had to be set up again while running.
+  if (n + 24 < cap) {
+    n += size_t(snprintf(out + n, cap - n, " rate:%d", gnssRateMs));
+    if (gnssRecovered) n += size_t(snprintf(out + n, cap - n, " again:%u", gnssRecovered));
+  }
 }
 
 void debugGnssSetup() {
-  char text[120];
+  char text[160];
   formatGnssSetup(text, sizeof(text));
   debugLine("gnss setup %s", text);
 }
@@ -817,6 +1025,11 @@ void gnssStart() {
   for (int8_t &r : gnssSetupResult) r = kGnssNoAnswer;
   for (uint8_t &n : gnssSetupSent) n = 0;
   gnssSetupTried = 0;
+  gnssSearchSent = false;
+  gnssRateRound  = 0;
+  gnssRecovered  = 0;
+  gnssDeaf       = 0;
+  gnssRateMs     = -1;
 
   // The pulse line is driven by the receiver while that has a fix and is
   // nothing in particular otherwise, hence the pull-down.
@@ -854,28 +1067,75 @@ void gnssTick() {
       if (elapsed < kGnssCommandGapMs) break;
       gnssSend("$PAIR382,1");
       gnssPhaseMs = millis();
-      if (++gnssStep >= kGnssLockRepeats) gnssEnter(GnssPhase::Setup);
+      if (++gnssStep >= kGnssLockRepeats) {
+        gnssSearch[0]  = -1;
+        gnssQueryTried = 0;
+        gnssEnter(GnssPhase::Query);
+      }
       break;
+
+    // What the receiver searches for. No answer means that it does not hear.
+    case GnssPhase::Query: {
+      const bool answered = gnssSearch[0] >= 0;
+      const bool givenUp  = gnssQueryTried >= kGnssQueryTries && elapsed >= kGnssAckWaitMs;
+      if (answered) gnssDeaf = 0;
+      if (!answered && givenUp && gnssDeaf < kGnssDeafTries) {
+        ++gnssDeaf;
+        debugLine("gnss does not hear, supply off and on (%u)", unsigned(gnssDeaf));
+        digitalWrite(board().gnssEnable, LOW);
+        gnssEnter(GnssPhase::PowerDown);
+        break;
+      }
+      if (answered || givenUp) {
+        const bool allFour = answered && gnssSearch[0] == 1 && gnssSearch[1] == 1 &&
+                             gnssSearch[2] == 1 && gnssSearch[3] == 1;
+        gnssEnter(GnssPhase::Setup);
+        gnssSetupTried = 0;
+        if (allFour || gnssSearchSent) {
+          // Nothing to set, or set a moment ago: on with the rest.
+          if (allFour && !gnssSearchSent) gnssSetupResult[0] = 0;
+          gnssStep = 1;
+        }
+        break;
+      }
+      if (gnssQueryTried && elapsed < kGnssAckWaitMs) break;
+      gnssSend("$PAIR067");
+      ++gnssQueryTried;
+      gnssPhaseMs = millis();
+      break;
+    }
 
     case GnssPhase::Setup: {
       const uint8_t steps = kGnssSetupCount + (board().gnssPps != kNoPin ? 1 : 0);
       const char *command = gnssStep < kGnssSetupCount ? kGnssSetup[gnssStep] : kGnssPpsSetup;
       const int   id      = atoi(command + 5);          // "$PAIR050,250" -> 50
 
+      const uint32_t wait  = gnssStep == 0 ? kGnssSearchWaitMs : kGnssAckWaitMs;
+      const uint8_t  tries = gnssStep == 0 ? 3 : kGnssSetupTries;
+
       const bool answered = gnssSetupTried && gnssAckCommand == id &&
                             gnssAckResult != kGnssAckProcessing;
-      const bool givenUp  = gnssSetupTried >= kGnssSetupTries && elapsed >= kGnssAckWaitMs;
+      const bool givenUp  = gnssSetupTried >= tries && elapsed >= wait;
       if (answered || givenUp) {
         if (answered) gnssSetupResult[gnssStep] = int8_t(gnssAckResult);
         gnssSetupSent[gnssStep] = gnssSetupTried;
         gnssSetupTried = 0;
+        if (gnssStep == 0) {
+          // The constellations. The answer comes after the restart they cause:
+          // begin again at once, with the lock against sleeping, which the
+          // receiver has lost.
+          gnssSearchSent = true;
+          gnssEnter(GnssPhase::LockSleep);
+          break;
+        }
         if (++gnssStep >= steps) {
-          gnssEnter(GnssPhase::Running);
-          debugGnssSetup();
+          gnssRateMs     = -1;
+          gnssQueryTried = 0;
+          gnssEnter(GnssPhase::Verify);
         }
         break;
       }
-      if (gnssSetupTried && elapsed < kGnssAckWaitMs) break;
+      if (gnssSetupTried && elapsed < wait) break;
       gnssAckCommand = -1;
       gnssSend(command);
       ++gnssSetupTried;
@@ -883,22 +1143,65 @@ void gnssTick() {
       break;
     }
 
-    case GnssPhase::Running:
-      if (millis() - lastGnssByteMs < kGnssSilenceMs) break;
-      ++gnssRestarts;
-      debugLine("gnss silent, supply off and on (%u)", unsigned(gnssRestarts));
-      digitalWrite(board().gnssEnable, LOW);
-      gnssEnter(GnssPhase::PowerDown);
+    // The fix rate as the receiver states it. If it is not the one that was
+    // set, the settings go out once more; after a few rounds it is left at
+    // what it is, and the status says one fix a second.
+    case GnssPhase::Verify: {
+      const bool answered = gnssRateMs >= 0;
+      const bool givenUp  = gnssQueryTried >= kGnssQueryTries && elapsed >= kGnssAckWaitMs;
+      if (answered || givenUp) {
+        if (answered && gnssRateMs != kGnssFixRateMs && ++gnssRateRound < kGnssRateRounds) {
+          gnssEnter(GnssPhase::Setup);
+          gnssSetupTried = 0;
+          gnssStep = 1;
+          break;
+        }
+        gnssEnter(GnssPhase::Running);
+        gnssRunningSinceMs = millis();
+        debugGnssSetup();
+        break;
+      }
+      if (gnssQueryTried && elapsed < kGnssAckWaitMs) break;
+      gnssSend("$PAIR051");
+      ++gnssQueryTried;
+      gnssPhaseMs = millis();
       break;
+    }
+
+    case GnssPhase::Running: {
+      const uint32_t now = millis();
+      if (now - lastGnssByteMs >= kGnssSilenceMs) {
+        ++gnssRestarts;
+        debugLine("gnss silent, supply off and on (%u)", unsigned(gnssRestarts));
+        digitalWrite(board().gnssEnable, LOW);
+        gnssEnter(GnssPhase::PowerDown);
+        break;
+      }
+      // Reports are coming in, but a second apart, and have been for a while:
+      // the receiver has lost its settings, by a restart of its own or by
+      // whatever else. Set it up again, a few times at most.
+      const bool reporting = now - lastFixMs < 3000;
+      const bool slow      = now - lastSubSecondFixMs > kGnssSlowAfterMs &&
+                             now - gnssRunningSinceMs > kGnssSlowAfterMs;
+      if (reporting && slow && gnssRecovered < kGnssRecoveries) {
+        ++gnssRecovered;
+        gnssRateRound = 0;
+        debugLine("gnss at one fix a second, set up again (%u)", unsigned(gnssRecovered));
+        gnssEnter(GnssPhase::LockSleep);
+      }
+      break;
+    }
 
     case GnssPhase::PowerDown:
       if (elapsed < kGnssPowerDownMs) break;
       for (int8_t &r : gnssSetupResult) r = kGnssNoAnswer;
       for (uint8_t &n : gnssSetupSent) n = 0;
       gnssSetupTried = 0;
+      gnssSearchSent = false;
+      gnssRateRound  = 0;
       digitalWrite(board().gnssEnable, HIGH);
       lastGnssByteMs = millis();
-      gnssEnter(GnssPhase::PowerUp);
+          gnssEnter(GnssPhase::PowerUp);
       break;
 
     default:
@@ -1038,6 +1341,12 @@ void pollGnss() {
           }
         }
       }
+      // Whatever the receiver says besides its sentences, for the bench.
+      if (nmeaLen > 7 && !memcmp(nmeaLine, "$PAIR", 5) && debugOpen()) {
+        int n = 0;
+        while (n < nmeaLen && nmeaLine[n] != '*') ++n;
+        debugLine("gnss says %.*s", n, nmeaLine);
+      }
       // $PAIR001,<command>,<result>: the answer to a command, see gnssTick().
       if (nmeaLen > 10 && !memcmp(nmeaLine, "$PAIR001,", 9)) {
         nmeaLine[nmeaLen] = '\0';
@@ -1046,6 +1355,23 @@ void pollGnss() {
           gnssAckCommand = command;
           gnssAckResult  = result;
         }
+      }
+      // The answers to the two questions of the set-up: what the receiver
+      // searches for, and its fix interval. The first is printed without a
+      // comma after the name in the documentation, so either is read.
+      if (nmeaLen > 9 && !memcmp(nmeaLine, "$PAIR067", 8)) {
+        nmeaLine[nmeaLen] = 0;
+        int v[4] = {-1, -1, -1, -1};
+        const char *p = nmeaLine + 8;
+        if (*p == ',') ++p;
+        if (sscanf(p, "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4) {
+          for (int i = 0; i < 4; ++i) gnssSearch[i] = v[i];
+        }
+      }
+      if (nmeaLen > 10 && !memcmp(nmeaLine, "$PAIR051,", 9)) {
+        nmeaLine[nmeaLen] = 0;
+        int interval = -1;
+        if (sscanf(nmeaLine + 9, "%d", &interval) == 1 && interval > 0) gnssRateMs = interval;
       }
       const bool gga = nmeaLen > 6 && !memcmp(nmeaLine + 3, "GGA", 3);
       const bool rmc = nmeaLen > 6 && !memcmp(nmeaLine + 3, "RMC", 3);
@@ -1067,7 +1393,17 @@ void pollGnss() {
       }
       if (gga) {
         lastFixMs = millis();
-        if (!fullSecond) lastSubSecondFixMs = lastFixMs;
+        // More than one fix a second shows in the fix times: two in a row
+        // less than a second apart. Not in when they arrive, which bunches up
+        // whenever the loop was held up, and not in the fraction alone, which
+        // is odd on every fix until the receiver knows the time.
+        if (cs >= 0) {
+          static int lastStamp = -1;
+          const int stamp = ((nmeaLine[11] - '0') * 10 + (nmeaLine[12] - '0')) * 100 + cs;
+          const int step  = lastStamp < 0 ? 0 : (stamp - lastStamp + 6000) % 6000;
+          if (step > 0 && step < 100) lastSubSecondFixMs = lastFixMs;
+          lastStamp = stamp;
+        }
         if (fullSecond) utcClock.onReport(lastFixMs);
         nmea::geoidSeparation(nmeaLine, nmeaLen, geoidM);
       }
@@ -1607,6 +1943,14 @@ void handleButton() {
 
   const bool now = buttonPressed();
 
+  // How long the button is held only counts while somebody looks. Saving the
+  // settings or playing a melody stops this loop for seconds, and a button
+  // that is down before and after has not necessarily been held through.
+  static uint32_t lastLookMs = 0;
+  const uint32_t lookMs = millis();
+  if (lastLookMs && lookMs - lastLookMs > 200) pressedAt += lookMs - lastLookMs;
+  lastLookMs = lookMs;
+
   // After a confirmed wake the button is still held, so ignore everything
   // until it has been released once.
   if (!released) {
@@ -1639,7 +1983,11 @@ void handleButton() {
     }
   }
 
-  if (now && !armed && millis() - pressedAt >= kShutdownHoldMs) {
+  // A press that let a client in does nothing else, however long it is held.
+  // Letting it in takes a second or more, and holding the button until the
+  // melody confirms it is the natural thing to do: that switched the beacon
+  // off as soon as the button was let go.
+  if (now && !armed && !usedForPairing && millis() - pressedAt >= kShutdownHoldMs) {
     armed = true;
     shutdownIndication();
   }
@@ -2105,9 +2453,18 @@ void printBanner() {
                 (cfg.autoOffMin && motionOk) ? "on" : "off", cfg.lowVoltMv);
   Serial.printf("Transmit : fanet %d, flarm %d, adsl %d, ldr %d, lbt %d, power %d dBm\r\n",
                 cfg.fanetOn, cfg.flarmOn, cfg.adslOn, cfg.adslLdrOn, cfg.lbt, cfg.txPower);
+  Serial.printf("Reset    : reason %08lX, stage %02X\r\n", (unsigned long)readResetReason(),
+                stageKept);
+  if (hungStage != Stage::None) {
+    Serial.printf("Watchdog : the last start hung in '%s', %u in a row\r\n",
+                  stageName(hungStage), unsigned(hungCount));
+  }
+  if (skipStage != Stage::None) {
+    Serial.printf("Skipped  : %s, because the start hung there twice\r\n", stageName(skipStage));
+  }
   Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : cfg.rxProto == 1 ? "fanet"
                                     : cfg.rxProto == 2 ? "adsl" : "flarm");
-  char setup[120];
+  char setup[160];
   formatGnssSetup(setup, sizeof(setup));
   Serial.printf("GNSS     : %s, setup %s\r\n",
                 gnssPhase == GnssPhase::Running ? "running" : "starting", setup);
@@ -2145,7 +2502,7 @@ void debugStatus() {
 // until it was switched off and on, with nothing to show for it.
 void retryRadio() {
   static uint32_t lastTryMs = 0;
-  if (radio.ready() || millis() - lastTryMs < 10000) return;
+  if (radio.ready() || skipping(Stage::Radio) || millis() - lastTryMs < 10000) return;
   lastTryMs = millis();
   const bool ok = radio.begin(cfg.txPower);
   radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
@@ -2232,7 +2589,8 @@ void injectTestFrames() {
 // Single keys from the terminal, for testing on the bench.
 void debugCommands() {
   while (Serial.available() > 0) {
-    switch (Serial.read()) {
+    const int key = Serial.read();
+    switch (key) {
       case 'a':
         forceAir = !forceAir;
         debugLine("force air %d", forceAir);
@@ -2247,8 +2605,48 @@ void debugCommands() {
       case 't':
         injectTestFrames();
         break;
+      case 'p':
+      case 'P':
+        benchPressFor = key == 'P' ? 5000 : 150;
+        benchPressMs  = millis() | 1;
+        debugLine("button pressed for %lu ms", (unsigned long)benchPressFor);
+        break;
+      case 'x':
+        debugLine("switching off");
+        enterSystemOff();                      // with a cable in: to charging
+        break;
+      case 'r':
+        debugLine("restart");
+        delay(50);
+        NVIC_SystemReset();
+        break;
+      // Faults to recover from: the receiver at one fix a second, the receiver
+      // searching for GPS alone, and a start that hangs at the sensors.
+      case '1':
+        gnssSend("$PAIR050,1000");
+        debugLine("receiver set to one fix a second");
+        break;
+      case 'c':
+        gnssSend("$PAIR066,1,0,0,0,0,0");
+        debugLine("receiver set to GPS alone");
+        break;
+      case 'd':
+        // Switched on and left alone for a second and a half.
+        digitalWrite(board().gnssEnable, LOW);
+        delay(500);
+        digitalWrite(board().gnssEnable, HIGH);
+        delay(1500);
+        gnssSearchSent = false;
+        gnssEnter(GnssPhase::LockSleep);
+        debugLine("receiver left to fall asleep");
+        break;
+      case 'h':
+        debugLine("hanging, as if in the sensors");
+        enterStage(Stage::Sensors);
+        for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic");
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, "
+                  "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:
         break;
@@ -2265,14 +2663,19 @@ void debugCommands() {
 
 }  // namespace
 
+// The part of the start that runs has taken too long, see stageTimer().
+extern "C" void TIMER4_IRQHandler(void) { NVIC_SystemReset(); }
+
 // ===========================================================================
 void setup() {
   // Before anything else: several pins mean different things on the two
   // boards, and the radio is the one part that can say which this is.
+  stageBegin();
   boardDetect();
   boardInit();
   watchdogStart();
 
+  enterStage(Stage::Config);
   cfgSetDefaults();
   cfgLoad();
 
@@ -2285,12 +2688,14 @@ void setup() {
 
   Serial.begin(115200);
   buzzerInit();
+  stageReport();
 
   // Devices whose clocks agree must not pick the same moment in a slot, so the
   // sequence starts somewhere else on every unit.
   randomSeed(NRF_FICR->DEVICEID[0] ^ NRF_FICR->DEVICEID[1] ^ micros());
 
   // Refuse to start on an empty battery, before asking for the wake gesture.
+  enterStage(Stage::Battery);
   measureBattery();
   if (batteryBelowCutoff()) {
     melodyRefuse();
@@ -2316,13 +2721,17 @@ void setup() {
   // On from here, until switched off.
   cfgSetPowerIntent(true);
 
-  gnssStart();
-
-  Wire.setPins(board().i2cSda, board().i2cScl);
-  Wire.begin();
-  i2cUp = true;
-  const bool accelOk = accel.begin();
-  varioSensors.begin();
+  // The accelerometer is the T1000-E's. The X1 has none, and its bus is
+  // better not asked for parts that are not there.
+  enterStage(Stage::Sensors);
+  bool accelOk = false;
+  if (!skipping(Stage::Sensors)) {
+    Wire.setPins(board().i2cSda, board().i2cScl);
+    Wire.begin();
+    i2cUp = true;
+    if (board().id == BoardId::T1000E) accelOk = accel.begin();
+    varioSensors.begin();
+  }
   varioSound.begin();
   // Already on at power-up: the trial says so, as switching it on would.
   varioApplied = cfg.vario;
@@ -2330,13 +2739,15 @@ void setup() {
   const bool motionOk = accelOk || varioSensors.motionOk();
   lastMotionMs = millis();
 
-  const bool radioOk = radio.begin(cfg.txPower);
+  enterStage(Stage::Radio);
+  const bool radioOk = !skipping(Stage::Radio) && radio.begin(cfg.txPower);
   radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
 
   // The name lives in the scan response, which has its own 31 byte budget, so
   // 21 characters plus the two byte header fit comfortably.
   char name[32];
   snprintf(name, sizeof(name), "BreezedudeBeacon-%04X", cfg.deviceId);
+  enterStage(Stage::Bluetooth);
   bleBegin(name);
   bleSetStatusProvider(fillStatus);
   bleSetConfigChangedCb(onConfigChanged);
@@ -2355,11 +2766,18 @@ void setup() {
   (void)radioOk;
   (void)motionOk;
   printBanner();
+
+  // Last, because it has to be talked to at once: see GnssPhase.
+  enterStage(Stage::Gnss);
+  if (!skipping(Stage::Gnss)) gnssStart();
+
+  enterStage(Stage::Loop);
 }
 
 // ---------------------------------------------------------------------------
 void loop() {
   watchdogFeed();
+  stageTick();
   pollGnss();
   gnssTick();
   batteryTick();
