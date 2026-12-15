@@ -218,6 +218,18 @@ void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
   reserveUs_ = kReserveSeconds * ((flarmOn ? kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
 }
 
+// Starts receiving from standby. The LR2021 answers "parameter error" to the
+// commands that start receiving while it is receiving already, where the
+// LR1110 takes them; on an X1 every FANET frame was then held back as if the
+// channel were busy, with listening before talk and receiving both on
+// (reported from a device, issue 8). Standby first costs one short command.
+int16_t Radio::startReceiveFresh() {
+  chip_->standby();
+  const int16_t s = chip_->startReceive();
+  if (s != RADIOLIB_ERR_NONE) ++rxStartFailures_;
+  return s;
+}
+
 // Listens on the frequency the modem is set to. Measured, this takes 10 ms
 // after a change of modem and 4 ms without one: the sampling itself is 2 ms,
 // the rest is the receiver starting and the level being read over the bus.
@@ -225,7 +237,7 @@ void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
 bool Radio::channelClear() {
   receiving_ = false;
   // A radio that cannot listen cannot say the channel is free.
-  if (chip_->startReceive() != RADIOLIB_ERR_NONE) return false;
+  if (startReceiveFresh() != RADIOLIB_ERR_NONE) return false;
 
   delayMicroseconds(kCcaSettleUs);
   float loudest = -200.0f;
@@ -436,11 +448,20 @@ bool Radio::listen(Mode mode) {
   return resumeReceive();
 }
 
+void Radio::setRxUpper(bool upper) {
+  if (upper == rxUpper_) return;
+  rxUpper_ = upper;
+  ++rxHops_;
+  if (receiving_ && (rxMode_ == Mode::Flarm || rxMode_ == Mode::Adsl)) resumeReceive();
+}
+
 bool Radio::resumeReceive() {
   if (!ready_ || rxMode_ == Mode::None) return false;
-  if (!select(rxMode_, kLowerChannel)) return false;
+  // FANET has one channel; FLARM and ADS-L follow their slots.
+  const float channel = (rxMode_ != Mode::Fanet && rxUpper_) ? kUpperChannel : kLowerChannel;
+  if (!select(rxMode_, channel)) return false;
 
-  status_ = chip_->startReceive();
+  status_ = startReceiveFresh();
   receiving_ = (status_ == RADIOLIB_ERR_NONE);
   return receiving_;
 }

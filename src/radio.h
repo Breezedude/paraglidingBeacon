@@ -64,6 +64,9 @@ class Radio {
   // Selects the protocol to listen for. Mode::None leaves the radio idle,
   // which is what keeps the current draw down when reception is switched off.
   bool listen(Mode mode);
+  // The channel to receive the slotted protocols on, see timing::flarmRxUpper.
+  // Takes effect at once while receiving.
+  void setRxUpper(bool upper);
   Mode listening() const { return rxMode_; }
 
   // Returns the length of a frame that arrived since the last call, or 0.
@@ -82,6 +85,8 @@ class Radio {
   uint32_t ldrCount()    const { return ldrCount_; }
   uint32_t skippedCount() const { return skipped_; }   // frames over budget
   uint32_t busyCount()    const { return busy_; }      // channel found in use
+  uint32_t rxStartFailures() const { return rxStartFailures_; }
+  uint32_t rxHops() const { return rxHops_; }   // changes of receive channel
   // Percent of the FLARM and ADS-L frames that found the channel in use
   // lately, see airtime::Load. 0 without listening before talk.
   uint8_t  loadPercent()  const { return lbt_ ? load_.percent() : 0; }
@@ -122,6 +127,7 @@ class Radio {
   uint32_t adslCount_  = 0;
   uint32_t ldrCount_   = 0;
   Mode     rxMode_     = Mode::None;
+  bool     rxUpper_    = false;
   bool     receiving_  = false;
   int16_t  rssi_       = 0;
 
@@ -133,6 +139,9 @@ class Radio {
   uint32_t retryMs_    = 0;
   uint32_t skipped_    = 0;
   uint32_t busy_       = 0;
+  uint32_t rxStartFailures_ = 0;
+  uint32_t rxHops_     = 0;
+  int16_t  startReceiveFresh();
   uint32_t setupUs_    = 0;
   uint32_t listenUs_   = 0;
   uint32_t txUs_       = 0;

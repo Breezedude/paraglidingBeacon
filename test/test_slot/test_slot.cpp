@@ -378,7 +378,22 @@ void test_the_windows_stay_inside_their_slots() {
 }
 
 // ---------------------------------------------------------------------------
-extern "C" void setUp() {}
+extern "C" void test_flarm_is_received_on_the_channel_of_its_slot() {
+  TEST_ASSERT_FALSE(timing::flarmRxUpper(400));      // slot 0, 868.2
+  TEST_ASSERT_FALSE(timing::flarmRxUpper(789));
+  TEST_ASSERT_TRUE(timing::flarmRxUpper(790));       // slot 1, 868.4
+  TEST_ASSERT_TRUE(timing::flarmRxUpper(999));
+  TEST_ASSERT_TRUE(timing::flarmRxUpper(320));       // a late one, 1320 ms
+  TEST_ASSERT_FALSE(timing::flarmRxUpper(350));
+}
+
+void test_adsl_is_received_on_the_channel_of_its_slot() {
+  TEST_ASSERT_FALSE(timing::adslRxUpper(100));
+  TEST_ASSERT_TRUE(timing::adslRxUpper(600));        // first slot, 868.4
+  TEST_ASSERT_FALSE(timing::adslRxUpper(850));       // second slot, 868.2
+}
+
+void setUp() {}
 extern "C" void tearDown() {}
 
 int main() {
@@ -408,5 +423,7 @@ int main() {
   RUN_TEST(test_slot_never_fires_without_sync);
   RUN_TEST(test_slot_does_not_fire_twice_when_the_phase_is_corrected);
   RUN_TEST(test_the_windows_stay_inside_their_slots);
+  RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
+  RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
   return UNITY_END();
 }

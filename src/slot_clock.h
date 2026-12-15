@@ -162,6 +162,27 @@ constexpr Window kAdslLdrWindow   {710, 775, 810};
 // milliseconds, so they are kept clear of the windows above.
 constexpr Window kFanetWindow     { 20, 300, 380};
 
+// ---- receiving -----------------------------------------------------------------
+// FLARM has two slots a second in Europe: 400 to 800 ms on 868.2 MHz and 800
+// to 1200 ms on 868.4. Devices that send FANET as well send their FLARM only
+// in the second, to keep it off FANET's frequency: Skytraxx 5, Oudie N and the
+// current Maxx II were logged between 840 and 1320 ms on 868.4 (SoftRF-MB
+// issue 13, October 2026). Listening on 868.2 alone, this beacon never heard
+// them. So the receiver follows the slots, with the upper channel kept until
+// 1350 ms for the late ones. ADS-L is the other way round: 868.4 in its first
+// slot, 450 to 800 ms, and 868.2 in its second.
+constexpr uint32_t kFlarmUpperFromMs  = 790;
+constexpr uint32_t kFlarmUpperUntilMs = 350;     // of the next second
+constexpr uint32_t kAdslUpperFromMs   = 420;
+constexpr uint32_t kAdslUpperUntilMs  = 800;
+
+constexpr bool flarmRxUpper(uint32_t msIntoSecond) {
+  return msIntoSecond >= kFlarmUpperFromMs || msIntoSecond < kFlarmUpperUntilMs;
+}
+constexpr bool adslRxUpper(uint32_t msIntoSecond) {
+  return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
+}
+
 // Decides, once per UTC second, when a transmission is due.
 class SlotTimer {
  public:

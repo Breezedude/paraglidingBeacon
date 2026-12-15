@@ -912,6 +912,16 @@ band, and the second report replaced the first; see `sats_in_view.h`, which
 keeps the larger one, and counts QZSS and NavIC too. The start-up text lists
 the satellites by constellation.
 
+**Second report from an X1** (0.6.0): FLARM is sent now. Its receiver refuses
+`$PAIR050` at 500 ms too and runs at one fix a second, as Quectel documents
+for some modules on this chip; nothing to be done about that, and with the
+pulse line the transmit timing does not depend on it. FANET was held back as
+busy on every try and ADS-L on most, error -706: with listening before talk
+and receiving both on, the receiver was started while it was receiving
+already, which the LR2021 refuses. It is started from standby now
+(`Radio::startReceiveFresh()`); the status field `rxerr` counts the starts
+that still fail. Not tried on an X1.
+
 While running, a receiver whose fix times are a second apart for 15 s is set
 up again from step 1, three times a session at most (`again:` in the start-up
 text, `gnss at one fix a second` on the USB port). Everything the receiver says
@@ -1682,6 +1692,21 @@ of FANET devices, and nothing of it has been seen in a crowded sky yet.
 `lbt`, listening before talk, is on and belongs there: ADS-L requires it
 (specification D.3), and without it the 1 % limit applies, which FLARM and
 ADS-L alone use up. The switch is under Debug on the settings page, for tests.
+
+### Receiving FLARM and ADS-L
+
+Both have two slots a second on two channels: FLARM 400 to 800 ms on 868.2 and
+800 to 1200 ms on 868.4, ADS-L the other way round. Devices that send FANET
+as well send FLARM only in the second slot, on 868.4 (Skytraxx 5, Oudie N,
+Maxx II, logged in SoftRF-MB issue 13), seen up to 1320 ms. Up to 0.6.0 the
+receiver stayed on 868.2 and never heard them (issue 11). It follows the
+slots now, `timing::flarmRxUpper()` and `adslRxUpper()`: 868.4 from 790 to
+1350 ms for FLARM. Tried on a T1000-E: two changes a second, all own frames
+in their slots, the ground station decodes all three protocols. Receiving a
+Skytraxx has not been tried, none was at hand.
+
+This beacon itself sends FLARM in the first slot on 868.2 only. Whether a
+FANET+ device listens for FLARM there at all is not known.
 
 ### Counting the neighbours
 

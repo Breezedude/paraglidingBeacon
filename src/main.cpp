@@ -2242,6 +2242,13 @@ void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t r
 
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
+  // FLARM and ADS-L are received on the channel of the slot that is on. Without
+  // the time there is nothing to decode a FLARM frame with anyway.
+  if (utcClock.synced(millis())) {
+    const uint32_t ms = utcClock.msIntoSecond(millis());
+    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl ? timing::adslRxUpper(ms)
+                                                            : timing::flarmRxUpper(ms));
+  }
 #if BENCH_KEYS
   // Each pretended device sends every ten seconds, and is only heard while
   // the radio listens.
@@ -2552,7 +2559,7 @@ void debugStatus() {
   const uint32_t now = millis();
   const gnss::Position& fix = gnssFilter.position();
   debugLine("st fix %d sat %u/%u hdop %.1f ghz %u sync %d pps %u air %d moving %d bat %.2f "
-            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu load %u nb %u lvl %u airtime %ld",
+            "alt %.0f spd %.1f clb %.1f tx %lu/%lu/%lu/%lu skip %lu busy %lu rxerr %lu load %u nb %u lvl %u airtime %ld",
             haveFix(), gps.satellites.isValid() ? unsigned(gps.satellites.value()) : 0U,
             unsigned(satsInView()), gps.hdop.isValid() ? gps.hdop.hdop() : 0.0,
             (lastSubSecondFixMs && now - lastSubSecondFixMs < 5000) ? 4U : 1U,
@@ -2562,6 +2569,7 @@ void debugStatus() {
             (unsigned long)radio.fanetCount(), (unsigned long)radio.flarmCount(),
             (unsigned long)radio.adslCount(), (unsigned long)radio.ldrCount(),
             (unsigned long)radio.skippedCount(), (unsigned long)radio.busyCount(),
+            (unsigned long)radio.rxStartFailures(),
             unsigned(radio.loadPercent()), unsigned(fanetNeighbours.count(now)),
             unsigned(fanetNeighbours.level()),
             (long)radio.airtimeLeftMs());
@@ -2678,6 +2686,14 @@ void debugCommands() {
       case 'g':
         showGsv = !showGsv;
         break;
+      case 'v':
+        // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
+        cfg.rxOn    = true;
+        cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
+        debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed",
+                  cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures());
+        break;
       case 'R':
         cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved
         fanetNeighbours.forget();
@@ -2727,7 +2743,7 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, n = 4, 25, no FANET devices, "
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices, "
                   "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:
