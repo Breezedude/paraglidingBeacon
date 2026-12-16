@@ -11,7 +11,7 @@ day to day use see [README.md](README.md).
 |---|---|
 | FANET tracking (type 1 in the air, type 7 on the ground) | received by a ground station |
 | FANET name (type 2) | implemented |
-| FLARM legacy V6 and V7 | frame format accepted by a ground station; transmit times measured against UTC on a T1000-E, inside the slot; reception by a receiver that hops not yet confirmed |
+| FLARM legacy V6 and V7 | frame format accepted by a ground station; transmit times measured against UTC on a T1000-E, inside the slot, with the earlier fixed windows; the shared slot plan with 868.4 MHz not yet measured; reception by a receiver that hops not yet confirmed |
 | ADS-L (ED 2022/024/R) | golden vector and the spec's worked examples verified on host; transmit times measured, inside the slots; not yet confirmed by a receiver |
 | ADS-L on the O-band low data rate channel (LDR) | packet and checksum verified on host against the spec's routine; the radio accepts the settings and transmits; **not yet received by anything** |
 | Four GNSS fixes a second (ADS-L position age) | runs on a T1000-E. In one of eight starts the receiver stayed at one a second; since then every setting waits for the receiver's answer |
@@ -1426,7 +1426,7 @@ Then lines, each led by the millisecond counter at the moment it was written:
 | Line | Meaning |
 |---|---|
 | `gga 140604.250` | a position sentence is complete, with the fix time it carries; `rmc` likewise |
-| `tx flarm7 sent at 473 took 42 radio 0 setup 8789 listen 9766 air 12695` | a transmission: what, the outcome (`sent`, `busy`, `nobudget`, `FAILED`), where in the second it was due by the device's own clock, how long the radio was occupied in ms, the radio's status code, and in microseconds the time to set the modem up, to listen, and in the transmit call |
+| `tx flarm7-lower sent at 473 took 42 radio 0 setup 8789 listen 9766 air 12695` | a transmission: what (FLARM with format and channel, `flarm7-upper` for V7 on 868.4), the outcome (`sent`, `busy`, `nobudget`, `FAILED`), where in the second it was due by the device's own clock, how long the radio was occupied in ms, the radio's status code, and in microseconds the time to set the modem up, to listen, and in the transmit call |
 | `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/17/17/17 skip 0 busy 0 airtime 9000` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, the counters for FANET, FLARM, ADS-L and ADS-L LDR, the frames held back and the busy channels, and what the airtime account holds in milliseconds |
 | `gnss setup 066:0 ...` | the receiver's answers once the settings are through |
 
@@ -1475,7 +1475,7 @@ UTC second every transmission was on the air:
 ```
 python tools/measure_timing.py COM15 240
 gga .000  n=240  earliest   38.4  5%   39.5  median   44.8  95%   49.0 ms after the fix
-tx flarm7     n= 22 sent= 22  on air  486.. 568 ms of the true second, slot 400..800, outside 0  ...  own clock -1 ms from UTC
+tx flarm7-lower n= 22 sent= 22  on air  486.. 568 ms of the true second, slot 400..800, outside 0  ...  own clock -1 ms from UTC
 ```
 
 Its accuracy is that of the NTP exchange, a few milliseconds on a good
@@ -1533,31 +1533,66 @@ frequency in the wrong slot is not heard, and a ground station that listens on
 one frequency all the time does not show the problem, which is how an
 unsynchronised transmitter passes a bench test.
 
-What is sent when:
+FLARM and ADS-L never share a slot. Each second one of them takes slot 0 and
+the other slot 1, so that each slot carries at most one of their frames:
 
-| | Frequency | Due, ms into the second | Measured on the air |
-|---|---|---|---|
-| FANET | 868.2 MHz | 20 to 300, when due | |
-| FLARM | 868.2 MHz | 470 to 540, every second | 486 to 568 |
-| ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame | 622 to 685 |
-| ADS-L LDR | 869.525 MHz | 710 to 775, every second | 733 to 806 |
-| ADS-L, lower channel | 868.2 MHz | 825 to 900, every other frame; 805 to 920 with a pulse-per-second clock | 856 to 911 |
+| | Slot 0, 400 to 800 ms | Slot 1, 800 to 1000 ms |
+|---|---|---|
+| Phase A | ADS-L, 868.4 MHz | FLARM, 868.4 MHz |
+| Phase B | FLARM, 868.2 MHz | ADS-L, 868.2 MHz |
+| ADS-L off, moving | FLARM, 868.2 MHz | FLARM, 868.4 MHz |
+
+The phase changes with every ADS-L frame, as its channel always has, but only
+from one second to the next (`planSlots()`), so both protocols go by the same
+plan for the whole second. With ADS-L off, FLARM sends twice a second while
+moving; lying still it sends one frame every ten seconds, in the two slots by
+turns. Slot 1 is used up to 1000 ms only: the FLARM frame is keyed with the
+second of the last report, and which second a receiver expects past 1000 ms
+has not been checked.
+
+What is sent when, by the device's clock (`begin` to `end`, and the
+`deadline` up to which a frame held back by a busy channel may still start):
+
+| | Frequency | Due, ms into the second |
+|---|---|---|
+| FANET | 868.2 MHz | 20 to 300, deadline 380, when due |
+| Slot 0, same frequency in slot 1 | 868.2 or 868.4 MHz | 475 to 650, deadline 685 |
+| Slot 0, other frequency or nothing in slot 1 | 868.2 or 868.4 MHz | 475 to 690, deadline 725 |
+| Slot 0 with LDR switched on | 868.2 or 868.4 MHz | 475 to 620, deadline 640 |
+| ADS-L LDR | 869.525 MHz | 690 to 755, deadline 800, every second |
+| Slot 1 | 868.4 or 868.2 MHz | 825 to 900, deadline 925; 805 to 920, deadline 945 with a pulse-per-second clock |
+
+The limits of slot 0: from 475 ms, so that the earliest emission is at 450,
+in ADS-L's Direct slot, and a FANET frame at its deadline is over; up to 685
+ms when the frame in slot 1 is on the same frequency, which then has to rest
+for 100 ms (polite spectrum access) before 825; up to 640 ms when the LDR
+frame follows. With the pulse, slot 1 may open at 805, and a frame there on
+the same frequency is held back until the 100 ms are over; its window still
+has room for it.
 
 A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
-10 ms to listen, and a few more inside the transmit call. The last column is
-from a T1000-E over four minutes, in true UTC.
+10 ms to listen, and a few more inside the transmit call. Measured on a
+T1000-E with the earlier, fixed windows (FLARM 470 to 540 on 868.2 only):
+FLARM 486 to 568, ADS-L upper 622 to 685, LDR 733 to 806, ADS-L lower 856 to
+911 ms of the true second. The windows above have not been measured yet.
 
 The moment inside each window is random per second, so devices whose clocks
-agree do not transmit on top of each other. FLARM stays in slot 0 so that a
-receiver on 868.2 MHz alone hears every frame as well. LoRa is not slotted, but
-it occupies the radio for tens of milliseconds and is kept clear of the rest.
+agree do not transmit on top of each other. With ADS-L on, FLARM goes out on
+868.2 MHz every other second only, so a receiver on 868.2 MHz alone hears half
+of the FLARM frames; receivers that hop hear all of them. When both formats
+are set, V6 and V7 are chosen so that each goes out on each frequency
+(`timing::flarmV7()`): with two frames a second both formats every second, in
+an order that turns every two seconds. LoRa is not slotted, but it occupies
+the radio for tens of milliseconds and is kept clear of the rest.
 
 Nobody hops on the low data rate channel, so the two slots mean nothing to it.
 The spec defines no time slot for it either, but describes its receivers as
 listening in the Direct slot, 450 to 1000 ms (G.2.3), so that is where the
 frame goes: into the gap the other frames leave. A frame occupies the radio
 for up to 46 ms, from setting up the modem to being back in receive, and the
-host test holds the windows apart by that.
+host test holds the windows apart by that. An LDR frame that had to wait until
+its deadline may hold up the frame in slot 1 by some 20 ms. The 46 ms are
+measured for the 100 kbit/s frames, not yet for LDR.
 
 ### Where the second starts
 
@@ -1579,7 +1614,7 @@ that. A frame that cannot start before its deadline is dropped for that second
 rather than sent in the wrong slot.
 
 The X1 has a pulse line. Its rising edge is the start of the second, noted by
-an interrupt to the millisecond, and with it the lower ADS-L window grows from
+an interrupt to the millisecond, and with it the window of slot 1 grows from
 75 to 115 ms. The firmware has never seen that line, so
 it is believed only while it behaves like one (`SecondClock::pulseState()`):
 
@@ -1660,11 +1695,11 @@ with all three FANET all but stopped. `test/test_airtime` flies both cases.
 
 ### Who gives way
 
-FLARM and ADS-L are sent once a second in fixed slots, and a frame that misses
-its slot is lost. FANET is not slotted. So FANET is the one that gives way: it
-is only sent while the account holds, besides the frame itself, two seconds'
-worth of whichever slotted protocols are switched on. A FANET frame that does
-not fit stays due and is tried again in the next second.
+FLARM and ADS-L are sent in fixed slots, FLARM twice a second when ADS-L is
+off, and a frame that misses its slot is lost. FANET is not slotted. So FANET
+is the one that gives way: it is only sent while the account holds, besides the frame itself, two seconds'
+worth of whichever slotted protocols are switched on, two FLARM frames a
+second when ADS-L is off. A FANET frame that does not fit stays due and is tried again in the next second.
 
 What that means in practice, while moving:
 
@@ -1705,8 +1740,9 @@ slots now, `timing::flarmRxUpper()` and `adslRxUpper()`: 868.4 from 790 to
 in their slots, the ground station decodes all three protocols. Receiving a
 Skytraxx has not been tried, none was at hand.
 
-This beacon itself sends FLARM in the first slot on 868.2 only. Whether a
-FANET+ device listens for FLARM there at all is not known.
+This beacon itself sends FLARM in whichever slot ADS-L leaves, so on 868.2 and
+868.4 MHz by turns, and in both slots when ADS-L is off. A FANET+ device that
+listens for FLARM in slot 1 on 868.4 hears it there.
 
 ### Counting the neighbours
 

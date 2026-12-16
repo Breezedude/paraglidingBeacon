@@ -78,14 +78,17 @@ def percentile(values, p):
 
 
 # Slots in true UTC, milliseconds into the second: where a frame may start,
-# and what has to be over when (src/slot_clock.h, spec C.5).
+# and what has to be over when (src/slot_clock.h). FLARM in slot 1 and ADS-L
+# end at 1000 ms; ADS-L starts no earlier than 450, its Direct slot.
 SLOTS = {
-    "flarm6":     (400, 800),
-    "flarm7":     (400, 800),
-    "adsl-upper": (450, 800),
-    "adsl-lower": (800, 1000),
-    "adsl-ldr":   (450, 1000),
-    "fanet":      (0, 1000),
+    "flarm6-lower": (400, 800),
+    "flarm7-lower": (400, 800),
+    "flarm6-upper": (800, 1000),
+    "flarm7-upper": (800, 1000),
+    "adsl-upper":   (450, 800),
+    "adsl-lower":   (800, 1000),
+    "adsl-ldr":     (450, 1000),
+    "fanet":        (0, 1000),
 }
 
 
@@ -164,7 +167,7 @@ def main():
         rows = tx[kind]
         sent = [r for r in rows if r[3] == "sent"]
         lo, hi = SLOTS.get(kind, (0, 1000))
-        line = "tx %-10s n=%3d sent=%3d" % (kind, len(rows), len(sent))
+        line = "tx %-12s n=%3d sent=%3d" % (kind, len(rows), len(sent))
         if sent:
             calls = [r[0] if r[0] >= lo - 200 else r[0] + 1000 for r in sent]
             bias = sorted(((c - r[1] + 500) % 1000) - 500 for c, r in zip(calls, sent))

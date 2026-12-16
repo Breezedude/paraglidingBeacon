@@ -67,12 +67,30 @@ uint32_t txFlashMs      = 0;
 // report, and one timer per transmission that has to hit a slot.
 timing::SecondClock utcClock;
 timing::SlotTimer   fanetSlot;
-timing::SlotTimer   flarmSlot;
+timing::SlotTimer   flarmSlot0;      // FLARM in slot 0, 868.2 MHz
+timing::SlotTimer   flarmSlot1;      // FLARM in slot 1, 868.4 MHz
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
 // ADS-L alternates between its two channels from one frame to the next.
 bool adslUpperChannel = false;
+
+// Which slot belongs to which protocol, fixed at the start of each second
+// (see slot_clock.h): true is phase A, ADS-L on 868.4 in slot 0 and FLARM on
+// 868.4 in slot 1; false is phase B, FLARM on 868.2 in slot 0 and ADS-L on
+// 868.2 in slot 1. It follows adslUpperChannel, which changes with each ADS-L
+// frame, but only from one second to the next, so that both protocols go by
+// the same plan for the whole second.
+timing::SecondMark slotSecond;
+bool slotPhaseA = false;
+
+// Without ADS-L, FLARM takes both slots while moving. Lying still it sends one
+// frame every ten seconds, and takes the two slots in turn for it.
+bool flarmIdleUpper = false;
+
+// Seconds in which FLARM has gone out, for the choice of V6 or V7.
+timing::SecondMark flarmSecond;
+uint32_t flarmSeconds = 0;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
@@ -1600,29 +1618,47 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
 }
 
 // How old the receiver's last report may be for its time to be the current
-// second: reports come at least once a second, and the frame goes out 0.5 to
-// 0.6 s into it.
+// second: reports come at least once a second, and the frame goes out 0.47 to
+// 0.99 s into it.
 constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
 
-void sendFlarm() {
-  if (!cfg.flarmOn || !radio.ready() || !haveFix()) return;
-  // The frame is keyed on the time of transmission, so a wrong clock is as
-  // useless to a receiver as a wrong position.
-  if (!gps.date.isValid() || !gps.time.isValid()) return;
+// Fixes the slot plan for the second that has just begun. Called before any
+// of the slotted protocols in each pass of the loop.
+void planSlots() {
+  const uint32_t now = millis();
+  if (!utcClock.synced(now)) return;
+  if (slotSecond.advance(utcClock.secondStart(now))) slotPhaseA = adslUpperChannel;
+}
 
-  // That time is the one of the receiver's last report. A fix counts as live
-  // for some seconds after it, but a frame keyed with the time of a report
-  // that is more than a second old says the wrong second, and nobody can
-  // read it. No frame is better than that one.
-  if (millis() - lastFixMs > kFlarmMaxReportAgeMs) return;
+// V6 or V7 for a frame in `slot`; alternating when the setting asks for both.
+proto::flarm::Format flarmFormat(unsigned slot) {
+#if BENCH_KEYS
+  const uint8_t wanted = flarmFormatOverride >= 0 ? uint8_t(flarmFormatOverride) : cfg.flarmProto;
+#else
+  const uint8_t wanted = cfg.flarmProto;
+#endif
+  if (wanted == 6) return proto::flarm::Format::V6;
+  if (wanted == 7) return proto::flarm::Format::V7;
+  return timing::flarmV7(flarmSeconds, slot) ? proto::flarm::Format::V7
+                                             : proto::flarm::Format::V6;
+}
 
-  // Once per second, at a random moment inside the first slot. Receivers are
-  // on this frequency only for that part of the second.
-  if (!flarmSlot.due(utcClock, timing::kFlarmWindow, millis(),
-                     uint32_t(random(0x7FFFFFFF)))) return;
+// One FLARM frame in `slot`, when its moment has come.
+void sendFlarmIn(unsigned slot) {
+  timing::SlotTimer& timer = slot ? flarmSlot1 : flarmSlot0;
+  const uint32_t now = millis();
+  // In slot 0 an ADS-L frame follows on the same frequency in phase B.
+  const timing::Window window =
+      slot ? timing::slot1Window(utcClock.precise(now))
+           : timing::slot0Window(cfg.adslOn, cfg.adslLdrOn);
+
+  // Once per second, at a random moment inside the slot. Receivers are on
+  // this frequency only for that part of the second.
+  if (!timer.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
-  if (!motionActive() && !idleTrackingDue(lastIdleFlarmMs)) return;
+  const bool idle = !motionActive();
+  if (idle && !idleTrackingDue(lastIdleFlarmMs)) return;
 
   const gnss::Position& fix = gnssFilter.position();
 
@@ -1639,30 +1675,43 @@ void sendFlarm() {
   s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
                              gps.time.hour(), gps.time.minute(), gps.time.second());
 
-  // Alternating keeps receivers that only understand the older format served.
-#if BENCH_KEYS
-  const uint8_t wanted = flarmFormatOverride >= 0 ? uint8_t(flarmFormatOverride) : cfg.flarmProto;
-#else
-  const uint8_t wanted = cfg.flarmProto;
-#endif
-  proto::flarm::Format fmt;
-  if      (wanted == 6) fmt = proto::flarm::Format::V6;
-  else if (wanted == 7) fmt = proto::flarm::Format::V7;
-  else fmt = (radio.flarmCount() & 1) ? proto::flarm::Format::V7
-                                      : proto::flarm::Format::V6;
+  if (flarmSecond.advance(utcClock.secondStart(now))) ++flarmSeconds;
+  const proto::flarm::Format fmt = flarmFormat(slot);
   lastFrameWasV7 = (fmt == proto::flarm::Format::V7);
 
   uint8_t frame[proto::flarm::kFrameBytes];
   proto::flarm::buildFrame(s, fmt, frame);
 
   const uint32_t txStartMs = millis();
-  const Radio::Result r = radio.sendFlarm(frame, sizeof(frame));
-  debugTx(lastFrameWasV7 ? "flarm7" : "flarm6", r, txStartMs);
+  const bool upper = (slot == 1);
+  const Radio::Result r = radio.sendFlarm(frame, sizeof(frame), upper);
+  debugTx(lastFrameWasV7 ? (upper ? "flarm7-upper" : "flarm7-lower")
+                         : (upper ? "flarm6-upper" : "flarm6-lower"),
+          r, txStartMs);
   if (r == Radio::Result::Busy &&
-      flarmSlot.defer(utcClock, timing::kFlarmWindow, millis(), radio.retryDelayMs())) return;
+      timer.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleFlarmMs = millis();
+  if (idle) flarmIdleUpper = !flarmIdleUpper;
   if (r == Radio::Result::Sent) flashTx();
+}
+
+void sendFlarm() {
+  if (!cfg.flarmOn || !radio.ready() || !haveFix()) return;
+  // The frame is keyed on the time of transmission, so a wrong clock is as
+  // useless to a receiver as a wrong position.
+  if (!gps.date.isValid() || !gps.time.isValid()) return;
+
+  // That time is the one of the receiver's last report. A fix counts as live
+  // for some seconds after it, but a frame keyed with the time of a report
+  // that is more than a second old says the wrong second, and nobody can
+  // read it. No frame is better than that one.
+  if (millis() - lastFixMs > kFlarmMaxReportAgeMs) return;
+
+  const uint8_t slots =
+      timing::flarmSlots(cfg.adslOn, slotPhaseA, motionActive(), flarmIdleUpper);
+  if (slots & 1) sendFlarmIn(0);
+  if (slots & 2) sendFlarmIn(1);
 }
 
 // ADS-L category (spec G.1.3) for the FANET aircraft type from the config,
@@ -1740,27 +1789,29 @@ void sendAdsl() {
 
   // The two channels take turns, and each belongs to a different slot: the
   // upper one to the first, the lower one to the second, which is the reverse
-  // of FLARM and what receivers that hop between them expect. A clock that
-  // runs from the pulse line can use more of the second slot.
+  // of FLARM and what receivers that hop between them expect. Which one this
+  // second has is the slot plan's, so that FLARM takes the other slot. A clock
+  // that runs from the pulse line can use more of the second slot.
   const uint32_t now = millis();
-  const timing::Window& window =
-      adslUpperChannel         ? timing::kAdslUpperWindow
-      : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
-                               : timing::kAdslLowerWindow;
+  const bool upper = slotPhaseA;
+  // In slot 0 a FLARM frame follows on the same frequency, 868.4, in phase A.
+  const timing::Window window =
+      upper ? timing::slot0Window(cfg.flarmOn, cfg.adslLdrOn)
+            : timing::slot1Window(utcClock.precise(now));
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleAdslMs)) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
 
-  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
-  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
+  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), upper);
+  debugTx(upper ? "adsl-upper" : "adsl-lower", r, now);
   if (r == Radio::Result::Busy &&
       adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleAdslMs = millis();
   if (r == Radio::Result::Sent) flashTx();
-  adslUpperChannel = !adslUpperChannel;
+  adslUpperChannel = !upper;
 }
 
 // The same frame on the low data rate channel in the O-band. Independent of
@@ -2883,6 +2934,7 @@ void loop() {
   continueReplay();
   handleButton();
   debugCommands();
+  planSlots();
   sendFanet();
   sendFlarm();
   sendAdsl();

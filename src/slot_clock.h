@@ -140,23 +140,78 @@ struct Window {
 // kClockToleranceMs: with both, every emission has to lie inside its slot,
 // and a host test holds the windows to that.
 //
-// ADS-L has a slot of its own besides: its "Direct" slot lasts from 450 to
-// 1000 ms (spec C.5), so of slot 1 only the first 200 ms are open to it.
-constexpr Window kFlarmWindow     {470, 540, 600};   // slot 0, 868.2 MHz
-constexpr Window kAdslUpperWindow {600, 660, 670};   // slot 0, 868.4 MHz
-constexpr Window kAdslLowerWindow {825, 900, 925};   // slot 1, 868.2 MHz
+// FLARM and ADS-L never share a slot. Each second one of them takes slot 0
+// and the other slot 1, so every slot carries at most one of their frames and
+// its window can use most of the slot:
+//
+//                 slot 0 (400..800)      slot 1 (800..1000)
+//      phase A    ADS-L 868.4 MHz        FLARM 868.4 MHz
+//      phase B    FLARM 868.2 MHz        ADS-L 868.2 MHz
+//      no ADS-L   FLARM 868.2 MHz        FLARM 868.4 MHz
+//
+// The phase changes with every ADS-L frame, as its channel does (main.cpp).
+//
+// Slot 1 is used up to 1000 ms only. The FLARM frame is keyed with the second
+// of the receiver's last report, and past 1000 ms it would be unclear which
+// second a receiver expects. ADS-L keeps to its "Direct" slot, 450 to 1000 ms,
+// in both slots.
 
-// With the second known from the pulse there is no clock error to keep clear
-// of, and the lower window can use most of what slot 1 and the Direct slot
-// have in common. The margins that remain are for a radio whose timing has
-// not been measured: the board with a pulse line is the X1.
-constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
+// The earliest moment in slot 0. The Direct slot and LoRa set it: 475 - 35 +
+// 10 is 450, and a FANET frame due at its deadline has let go of the radio by
+// then.
+constexpr uint16_t kSlot0Begin = 475;
+
+// Slot 0. How far it reaches depends on what follows in the same second:
+//
+//   `sameChannelFollows`  the frame in slot 1 is on the same frequency (both
+//       protocols on, phases A and B). With polite spectrum access the
+//       frequency has to rest for kMinOffMs after a frame (airtime.h), so this
+//       one has to be over 100 ms before slot 1 opens: 685 + 40 + 100 = 825.
+//   `ldrOn`  the low data rate frame goes out between the slots and needs the
+//       radio from 690 ms.
+//
+// Otherwise only the slot itself limits it: 725 + 40 + 35 = 800.
+constexpr Window slot0Window(bool sameChannelFollows, bool ldrOn) {
+  return ldrOn              ? Window{kSlot0Begin, 620, 640}
+         : sameChannelFollows ? Window{kSlot0Begin, 650, 685}
+                              : Window{kSlot0Begin, 690, 725};
+}
+
+// Slot 1, for FLARM and ADS-L alike. With the second known from the pulse
+// there is no clock error to keep clear of, and the window can use more of the
+// slot. The margins that remain are for a radio whose timing has not been
+// measured: the board with a pulse line is the X1.
+constexpr Window kSlot1Window        {825, 900, 925};
+constexpr Window kSlot1WindowPrecise {805, 920, 945};
+
+constexpr Window slot1Window(bool precise) {
+  return precise ? kSlot1WindowPrecise : kSlot1Window;
+}
 
 // ADS-L on its low data rate channel, 869.525 MHz. Nobody hops there, so the
 // two slots mean nothing to it; what binds it is the Direct slot, and the gap
-// the other frames leave. It is due once the radio is free of the upper frame
-// and is done before the lower window opens.
-constexpr Window kAdslLdrWindow   {710, 775, 810};
+// the other frames leave. It is due once the radio is free of the frame in
+// slot 0, which keeps to 640 ms while this one is switched on. One that had to
+// wait until its deadline may hold up the frame in slot 1 by some 20 ms, which
+// that one's window absorbs.
+constexpr Window kAdslLdrWindow   {690, 755, 800};
+
+// The slots FLARM has in a second: bit 0 is slot 0 on 868.2 MHz, bit 1 is
+// slot 1 on 868.4 MHz. With ADS-L on, FLARM gets the slot ADS-L leaves.
+// Without it, both while moving; lying still, one frame every ten seconds,
+// and the slots take turns for it.
+constexpr uint8_t flarmSlots(bool adslOn, bool phaseA, bool moving, bool idleUpper) {
+  return adslOn ? (phaseA ? 2 : 1) : !moving ? (idleUpper ? 2 : 1) : 3;
+}
+
+// V7 or V6 for a frame in `slot`, when both formats are wanted.
+// `flarmSeconds` counts the seconds in which FLARM went out. Alternating frame
+// by frame would tie each format to one frequency, with two frames a second
+// as with one that changes frequency every second. So the order turns every
+// two seconds, and over four seconds each format goes out on each frequency.
+constexpr bool flarmV7(uint32_t flarmSeconds, unsigned slot) {
+  return ((flarmSeconds / 2 + slot) & 1U) != 0;
+}
 
 // LoRa frames are not slotted, but they occupy the radio for some tens of
 // milliseconds, so they are kept clear of the windows above.
@@ -182,6 +237,25 @@ constexpr bool flarmRxUpper(uint32_t msIntoSecond) {
 constexpr bool adslRxUpper(uint32_t msIntoSecond) {
   return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
 }
+
+// Tells when a new UTC second has begun. The estimated start moves by a few
+// milliseconds from report to report, so two readings belong to the same
+// second when they are close, not when they are equal.
+class SecondMark {
+ public:
+  // True at the first call in a second, false for the rest of it.
+  bool advance(uint32_t secondStart) {
+    const uint32_t apart = secondStart - start_;     // wraps either way
+    if (seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U)) return false;
+    start_ = secondStart;
+    seen_  = true;
+    return true;
+  }
+
+ private:
+  uint32_t start_ = 0;
+  bool     seen_  = false;
+};
 
 // Decides, once per UTC second, when a transmission is due.
 class SlotTimer {

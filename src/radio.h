@@ -43,9 +43,9 @@ class Radio {
   // receiver reads it from each frame's header, so listening is not affected.
   void setFanetCodingRate(uint8_t denominator);
 
-  // Always on the lower channel, which is where receivers listen for FLARM in
-  // the first slot of the second.
-  Result sendFlarm(const uint8_t* data, size_t len);
+  // FLARM on 868.2 MHz, the channel of slot 0, or on 868.4 with
+  // `upperChannel`, the channel of slot 1.
+  Result sendFlarm(const uint8_t* data, size_t len, bool upperChannel);
 
   // ADS-L uses both channels; which one is right depends on the slot the
   // caller is transmitting in.
