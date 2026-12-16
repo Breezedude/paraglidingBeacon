@@ -67,6 +67,9 @@ class Radio {
   // The channel to receive the slotted protocols on, see timing::flarmRxUpper.
   // Takes effect at once while receiving.
   void setRxUpper(bool upper);
+  // The channel FLARM and ADS-L are listened for on right now: 868.4 MHz
+  // when true, 868.2 otherwise. FANET is always on 868.2.
+  bool rxUpper() const { return rxUpper_; }
   Mode listening() const { return rxMode_; }
 
   // Returns the length of a frame that arrived since the last call, or 0.

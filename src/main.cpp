@@ -2291,6 +2291,32 @@ void continueReplay() {
 
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi);
 
+// What handleRxFrame() made of the last frame, for the line on the USB port.
+struct RxNote {
+  const char* outcome = "";       // "ok", or why it was not used
+  uint32_t    address = 0;        // the sender, where known
+};
+RxNote rxNote;
+
+// One line per frame received for the pilot: protocol, frequency, when in the
+// UTC second it was picked up (shortly after its end), sender, signal and
+// whether it could be decoded.
+void debugRx(Radio::Mode mode, bool upper, uint32_t heardMs, int16_t rssi) {
+  if (!debugOpen()) return;
+  const char* name = mode == Radio::Mode::Flarm ? "flarm"
+                   : mode == Radio::Mode::Adsl  ? "adsl" : "fanet";
+  const char* mhz  = (mode != Radio::Mode::Fanet && upper) ? "868.4" : "868.2";
+  char at[12] = "-";
+  if (utcClock.synced(heardMs)) {
+    snprintf(at, sizeof(at), "%lu", (unsigned long)utcClock.msIntoSecond(heardMs));
+  }
+  char who[12] = "-";
+  if (rxNote.address != 0) {
+    snprintf(who, sizeof(who), "%06lX", (unsigned long)(rxNote.address & 0xFFFFFFUL));
+  }
+  debugLine("rx %s %s end %s ms %s %d dBm %s", name, mhz, at, who, int(rssi), rxNote.outcome);
+}
+
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
   // FLARM and ADS-L are received on the channel of the slot that is on. Without
@@ -2322,8 +2348,11 @@ void pollRadio() {
   if (wanted == Radio::Mode::None) return;
 
   uint8_t frame[64];
+  // The channel stays the same through poll(): a hop happens only above.
+  const bool rxUpper = radio.rxUpper();
   const size_t len = radio.poll(frame, sizeof(frame));
   if (len == 0) return;
+  const uint32_t heardMs = millis();
 
   // Every FANET frame begins with its type and the sender's address. Whoever
   // sent it is a neighbour, whatever the frame says.
@@ -2340,11 +2369,13 @@ void pollRadio() {
   // Listening to count is not the pilot asking for traffic.
   if (!cfg.rxOn) return;
   handleRxFrame(wanted, frame, len, radio.lastRssi());
+  debugRx(wanted, rxUpper, heardMs, radio.lastRssi());
 }
 
 // A frame as the radio delivers it for the protocol it was listening for.
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi) {
   ++rxFrameCount;
+  rxNote = RxNote{"short", 0};
 
   switch (mode) {
     case Radio::Mode::Flarm: {
@@ -2355,10 +2386,13 @@ void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t r
       ref.utcSeconds = gnssUnixTime();
       // Positions are sent relative to the receiver, and the clock keys the
       // cipher, so nothing can be decoded before we have a fix ourselves.
+      rxNote.outcome = "nofix";
       if (!haveFix() || ref.utcSeconds == 0) return;
 
       Traffic t;
+      rxNote.outcome = "undecoded";
       if (proto::flarm::decodeFrame(frame, ref, t)) {
+        rxNote = RxNote{"ok", t.address};
         t.altitude -= geoidM;
         t.rssi = rssi;
         reportTraffic(t);
@@ -2367,8 +2401,13 @@ void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t r
     }
 
     case Radio::Mode::Fanet: {
+      if (len >= 4) {
+        rxNote.address = uint32_t(frame[1]) << 16 | uint32_t(frame[3]) << 8 | frame[2];
+      }
+      rxNote.outcome = "undecoded";
       Report r;
       if (!proto::fanet::decodeFrame(frame, len, r)) return;
+      rxNote.outcome = "ok";
       if (r.kind == ReportKind::Traffic) {
         r.traffic.rssi = rssi;
         reportTraffic(r.traffic);
@@ -2386,10 +2425,13 @@ void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t r
       // The frame is Manchester encoded on air and has to be halved first.
       uint8_t body[proto::ads_l::kFrameBytes];
       if (len < 2 * sizeof(body)) return;
+      rxNote.outcome = "manchester";
       if (!proto::manchesterDecode(frame, sizeof(body), body)) return;
 
       proto::ads_l::Decoded d;
+      rxNote.outcome = "undecoded";
       if (!proto::ads_l::decodeFrame(body, d)) return;
+      rxNote = RxNote{"ok", d.address};
 
       Traffic t;
       t.source      = Source::Adsl;
