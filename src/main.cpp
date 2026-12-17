@@ -72,6 +72,12 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
+// What ADS-L does in the current second, fixed when it begins (planSlots()).
+// adslUpperChannel itself changes halfway, after the upper frame; the FLARM
+// windows have to stay the same for the whole second.
+timing::SecondMark slotSecond;
+timing::SlotPlan   slotPlan;
+
 // ADS-L alternates between its two channels from one frame to the next.
 bool adslUpperChannel = false;
 
@@ -1601,9 +1607,9 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
   }
 }
 
-// How old the receiver's last report may be for its time to be the current
-// second: reports come at least once a second, and the frame goes out 0.5 to
-// 0.6 s into it.
+// How old the receiver's last report may be for its time to tell the second:
+// reports come at least once a second, and the frame goes out 0.47 to 1.1 s
+// into its slot's second.
 constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
 
 // One FLARM frame, in the first slot on 868.2 MHz or the second on 868.4.
@@ -1621,7 +1627,9 @@ void sendFlarmIn(bool upper) {
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
-  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  // The slot ADS-L leaves free this second is FLARM's to use in full.
+  const timing::Window& window = upper ? timing::flarmUpperWindow(slotPlan)
+                                       : timing::flarmWindow(slotPlan, cfg.adslLdrOn);
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
   if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
@@ -1641,8 +1649,12 @@ void sendFlarmIn(bool upper) {
   s.airborne    = sendAsAirborne();
   s.address     = (uint32_t(cfg.flarmVendor) << 16) | cfg.flarmDevId;
   s.aircraft    = flarmAircraft(cfg.acType);
-  s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
-                             gps.time.hour(), gps.time.minute(), gps.time.second());
+  // Keyed with the second the slot began in. Slot 1 runs past the end of it,
+  // when the report of the next second may already be in.
+  const uint32_t nowMs = millis();
+  uint32_t slotStart = utcClock.secondStart(nowMs);
+  if (upper && utcClock.msIntoSecond(nowMs) < 500) slotStart -= 1000;
+  s.utcSeconds  = timing::slotUnixTime(gnssUnixTime(), utcClock.secondStart(lastFixMs), slotStart);
 
   // Alternating keeps receivers that only understand the older format served,
   // see proto::flarm::alternateFormat().
@@ -1745,6 +1757,19 @@ bool adslDue(uint32_t lastIdleMs) {
   return adslFixFresh();
 }
 
+// Fixes the slot plan when a new second begins. ADS-L is planned when it is on
+// and due: in flight every second, lying still every ten. Whether its fix is
+// fresh enough is decided when it goes out; a frame planned and then dropped
+// for that only costs FLARM the wider window for this one second.
+void planSlots() {
+  const uint32_t now = millis();
+  if (!utcClock.synced(now) || !slotSecond.advance(utcClock.secondStart(now))) return;
+  const bool adsl = cfg.adslOn && radio.ready() && haveFix() &&
+                    gps.date.isValid() && gps.time.isValid() &&
+                    ((motionActive() && sendAsAirborne()) || idleTrackingDue(lastIdleAdslMs));
+  slotPlan = timing::planSecond(adsl, adslUpperChannel);
+}
+
 void sendAdsl() {
   if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
@@ -1759,7 +1784,8 @@ void sendAdsl() {
       : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
                                : timing::kAdslLowerWindow;
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
-  if (!adslDue(lastIdleAdslMs)) return;
+  // Only in a second planned for it, where FLARM has left it the slot.
+  if (!slotPlan.adsl() || !adslFixFresh()) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
@@ -2936,6 +2962,7 @@ void loop() {
   continueReplay();
   handleButton();
   debugCommands();
+  planSlots();
   sendFanet();
   sendFlarm();
   sendAdsl();
