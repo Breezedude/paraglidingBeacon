@@ -1643,6 +1643,13 @@ void sendFlarmIn(bool upper) {
   s.aircraft    = flarmAircraft(cfg.acType);
   s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
                              gps.time.hour(), gps.time.minute(), gps.time.second());
+  if (upper) {
+    // Due early in a second, the frame belongs to the slot of the one before,
+    // and is keyed with that. The last report is of that second until the
+    // first of the new one has come in, some 45 ms after it began.
+    const bool reportOfThisSecond = int32_t(lastFixMs - utcClock.secondStart(millis())) >= 0;
+    if (reportOfThisSecond) s.utcSeconds -= 1;
+  }
 
   // Alternating keeps receivers that only understand the older format served,
   // see proto::flarm::alternateFormat().

@@ -349,10 +349,11 @@ void test_the_windows_stay_inside_their_slots() {
   // Slot 1, 800 to 1200 ms.
   TEST_ASSERT_TRUE(first(kAdslLowerWindow) >= 800);
   TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1200);
-  TEST_ASSERT_TRUE(first(kFlarmUpperWindow) >= 800);
-  TEST_ASSERT_TRUE(last(kFlarmUpperWindow) <= 1200);
-  // and due within the second it is keyed with
-  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline <= 1000);
+  // FLARM's slot 1 frame goes by the next second's clock.
+  TEST_ASSERT_TRUE(1000 + first(kFlarmUpperWindow) >= 800);
+  TEST_ASSERT_TRUE(1000 + last(kFlarmUpperWindow) <= 1200);
+  // wide enough that two beacons side by side do not send at the same moment
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.end - kFlarmUpperWindow.begin >= 100);
 
   // Every ADS-L frame also has to lie inside the Direct slot, 450 to 1000 ms.
   // The low data rate channel has no other slot than that.
@@ -380,11 +381,13 @@ void test_the_windows_stay_inside_their_slots() {
   // FLARM's second frame comes after the lower ADS-L frame, also with the
   // wider window of a pulse clock, and leaves the radio before FANET's window
   // of the next second opens.
-  TEST_ASSERT_TRUE(kAdslLowerWindow.end + kRadioBusyMaxMs <= kFlarmUpperWindow.begin);
-  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + kRadioBusyMaxMs <= kFlarmUpperWindow.deadline);
+  TEST_ASSERT_TRUE(kAdslLowerWindow.end + kRadioBusyMaxMs <= 1000 + kFlarmUpperWindow.begin);
+  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + kRadioBusyMaxMs <=
+                   1000 + kFlarmUpperWindow.deadline);
   TEST_ASSERT_TRUE(kAdslLowerWindowPrecise.deadline + kRadioBusyMaxMs <=
-                   kFlarmUpperWindow.deadline);
-  TEST_ASSERT_TRUE(int(kFlarmUpperWindow.end) + kRadioBusyMaxMs - 1000 <= int(kFanetWindow.begin));
+                   1000 + kFlarmUpperWindow.deadline);
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.end + kRadioBusyMaxMs <= kFanetWindow.begin);
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline + kRadioBusyMaxMs <= kFanetWindow.begin);
   // And LoRa stays clear of all of them.
   TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
 
@@ -400,8 +403,8 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(rested(kFanetWindow, kFlarmWindow, 0));
   TEST_ASSERT_TRUE(rested(kFlarmWindow, kAdslLowerWindow, 0));
   TEST_ASSERT_TRUE(rested(kAdslLowerWindowPrecise, kFanetWindow, 1000));
-  TEST_ASSERT_TRUE(rested(kAdslUpperWindow, kFlarmUpperWindow, 0));
-  TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 1000));
+  TEST_ASSERT_TRUE(rested(kAdslUpperWindow, kFlarmUpperWindow, 1000));
+  TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 0));
 }
 
 // ---------------------------------------------------------------------------

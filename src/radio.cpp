@@ -215,8 +215,8 @@ bool Radio::select(Mode mode, float frequencyMhz) {
 void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
   lbt_ = lbt;
   budget_.setRule(lbt ? airtime::kPolite : airtime::kDutyCycle, millis());
-  // Two frames of each a second.
-  reserveUs_ = kReserveSeconds * 2 * ((flarmOn ? kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
+  // FLARM goes out twice a second, once in each slot, ADS-L once.
+  reserveUs_ = kReserveSeconds * ((flarmOn ? 2 * kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
 }
 
 // Starts receiving from standby. The LR2021 answers "parameter error" to the

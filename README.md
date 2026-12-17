@@ -195,7 +195,8 @@ German.
   visibility** says whether tracking sites may show you; it is part of the
   FANET signal
 - **FANET position every**, **Send FANET name every** — how often FANET sends,
-  5 s at the least. FLARM and ADS-L always send twice a second, once on each frequency
+  5 s at the least. FLARM always sends twice a second, once in each slot,
+  ADS-L once a second, switching frequency with every frame
 - **Identifiers** — normally nothing to change, see
   [Your address](#your-address)
 - **GPS standby** — keeps the receiver's clock alive while the device is off,

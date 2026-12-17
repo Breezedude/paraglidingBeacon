@@ -90,7 +90,7 @@ class Budget {
 // Listening before every FLARM and ADS-L frame says, as a by-product, how
 // often somebody else was on the air at that moment. That costs nothing and
 // needs no receiver running in between. A running average over the last
-// attempts, some 30 s of flight.
+// attempts: 48 of them, some 16 s of flight at three slotted frames a second.
 class Load {
  public:
   void sample(bool busy) {
@@ -115,13 +115,15 @@ class Load {
 
 // FANET asks for its position interval to grow with the number of neighbours:
 // (neighbours / 10 + 1) times the basic one. Without a receiver the
-// neighbours are estimated from the load. A sender at one frame a second
-// holds the channel for the frame and for the 2 ms somebody listens, 7 ms of
-// a slot of 400: 1.75 % each. Not the same aircraft as FANET's neighbours,
+// neighbours are estimated from the load. A frame holds the channel for some
+// 5 ms, and the 2 ms somebody listens: 7 ms of a slot of 400, 1.75 %. A FLARM
+// device sends one frame per slot, and so comes to that on each frequency; a
+// beacon like this one sends three slotted frames a second on two, about
+// 2.6 %. Taken as 2 % a sender. Not the same aircraft as FANET's neighbours,
 // but the same sky. Capped, so that nobody disappears from the map.
 constexpr uint8_t kStretchMax = 6;
 constexpr uint8_t neighboursFromLoad(uint8_t busyPercent) {
-  return uint8_t((uint16_t(busyPercent) * 4) / 7);          // / 1.75
+  return uint8_t(busyPercent / 2);                            // 2 % a sender
 }
 constexpr uint8_t fanetStretch(uint8_t busyPercent) {
   return uint8_t(neighboursFromLoad(busyPercent) / 10 + 1) > kStretchMax

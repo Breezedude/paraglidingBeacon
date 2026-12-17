@@ -74,7 +74,7 @@ constexpr uint8_t  kCrowd         = 8;     // in the table: listen fully
 constexpr uint8_t  kFew           = 5;     // in the table: fully is not needed
 constexpr uint32_t kCalmDownMs    = 300000;
 constexpr uint8_t  kQuietWindows  = 5;     // quiet windows before watching ends
-constexpr uint8_t  kLoadForWatch  = 18;    // percent, see airtime::Load
+constexpr uint8_t  kLoadForWatch  = 20;    // percent, see airtime::Load
 
 class Listener {
  public:

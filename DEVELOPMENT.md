@@ -419,7 +419,7 @@ refuse a second one while the first is in the air.
 | `anyAddr` | testing: addresses of other manufacturers are taken as well, see below. Stored |
 | `gnssVrtc` | keep the GNSS backup supply on while the device is off, so the receiver keeps its clock and satellite data and the next fix is quick |
 | `autoRx` | Listen as much as it takes to count the FANET neighbours, on by default, see "Counting the neighbours" |
-| `trackMs`, `nameMs` | FANET intervals: position, 5 to 60 s (5 s is what FANET recommends at the least; older settings below it are raised), and name, up to 2000 s, `0` never. FLARM and ADS-L always send twice a second, once on each frequency |
+| `trackMs`, `nameMs` | FANET intervals: position, 5 to 60 s (5 s is what FANET recommends at the least; older settings below it are raised), and name, up to 2000 s, `0` never. FLARM always sends twice a second, once in each slot; ADS-L once a second, switching frequency with every frame |
 | `txPower` | −9 … +22 dBm; the band allows 25 mW e.r.p., see [Sharing the band](#sharing-the-band). Does not apply to `ldr` |
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
 | `vario` | vario tones on the buzzer, see [Vario](#vario) |
@@ -495,6 +495,9 @@ re-derives the identity when the file is older, keeping every other setting.
 | `tx`, `txF`, `txA`, `txL` | FANET, FLARM, ADS-L and ADS-L LDR frame counts |
 | `skip` | frames held back by the airtime account |
 | `busy` | times the channel was found in use before a frame |
+| `satU` | satellites used in the position; `sat` is those in view |
+| `load` | percent of the recent FLARM and ADS-L frames that found the channel in use, see [A busy sky](#a-busy-sky) |
+| `lvl`, `nb` | how much the beacon listens for FANET neighbours, 0 to 3, and how many it counted, the latter only once it knows, see [Counting the neighbours](#counting-the-neighbours) |
 | `fV7` | whether the last FLARM frame used the newer format |
 | `fSt` | last radio status code, `0` is success |
 | `noMot` | seconds since movement |
@@ -799,7 +802,7 @@ consequence clear.
 
 ## GNSS
 
-AG3335 on UART at 115200 baud, running continuously at 1 Hz.
+AG3335 on UART at 115200 baud, set to four fixes a second (`$PAIR050,250`). The X1's receiver refuses that and runs at one.
 
 The part is an **Airoha** design and takes the `$PAIR` command set. It accepts
 some of the older MediaTek `$PMTK` sentences and silently ignores the rest,
@@ -920,7 +923,8 @@ busy on every try and ADS-L on most, error -706: with listening before talk
 and receiving both on, the receiver was started while it was receiving
 already, which the LR2021 refuses. It is started from standby now
 (`Radio::startReceiveFresh()`); the status field `rxerr` counts the starts
-that still fail. Not tried on an X1.
+that still fail; it is in the `st` line on the USB port, not in the status
+sent to the page. Not tried on an X1.
 
 While running, a receiver whose fix times are a second apart for 15 s is set
 up again from step 1, three times a session at most (`again:` in the start-up
@@ -1204,7 +1208,7 @@ device is put down would set them off.
 
 ### Double tap
 
-A short press is answered only once no second one has followed within 350 ms,
+A short press is answered only once no second one has followed within 500 ms,
 so the status beep comes that much later than before. Two short presses toggle
 `vario`, store it like any setting and send the new configuration to every
 connected configuration client, so the page does not show a stale switch.
@@ -1428,7 +1432,7 @@ Then lines, each led by the millisecond counter at the moment it was written:
 | `gga 140604.250` | a position sentence is complete, with the fix time it carries; `rmc` likewise |
 | `tx flarm7 sent at 473 took 42 radio 0 setup 8789 listen 9766 air 12695` | a transmission: what (FLARM with its format, `flarm7-upper` for the frame in slot 1 on 868.4), the outcome (`sent`, `busy`, `nobudget`, `FAILED`), where in the second it was due by the device's own clock, how long the radio was occupied in ms, the radio's status code, and in microseconds the time to set the modem up, to listen, and in the transmit call |
 | `rx flarm 868.4 end 873 ms 3F0004 -78 dBm ok` | a frame received for the pilot (receiving on, key `v` in the bench build): protocol, frequency, ms into the UTC second when it was picked up, shortly after its end, the sender where known, the signal, and what came of it: `ok`, `undecoded` (checksum, or for FLARM a key that did not fit the second), `manchester` (ADS-L coding broken), `nofix` (FLARM needs the own position and time first), `short` |
-| `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/17/17/17 skip 0 busy 0 airtime 9000` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, the counters for FANET, FLARM, ADS-L and ADS-L LDR, the frames held back and the busy channels, and what the airtime account holds in milliseconds |
+| `st fix 1 sat 12/34 hdop 1.1 ghz 4 sync 1 pps 0 air 0 moving 0 bat 4.16 alt 505 spd 0.1 clb 0.0 tx 21/34/17/17 skip 0 busy 0 rxerr 0 load 0 nb 1 lvl 1 airtime 9000` | once a second: fix, satellites used and in view, fixes a second, whether the slot clock is synchronised, the pulse state, whether it transmits as flying, movement, battery, the filtered altitude, ground speed and climb, the counters for FANET, FLARM, ADS-L and ADS-L LDR, the frames held back, the busy channels and the receive starts that failed, the channel load, the FANET neighbours counted and the listening level, and what the airtime account holds in milliseconds |
 | `gnss setup 066:0 ...` | the receiver's answers once the settings are through |
 
 All of the above is output. A release build takes nothing from the port:
@@ -1440,7 +1444,9 @@ keys, and says so in its start-up text. `a` switches Force air on and off, the
 same switch as in the page's debug console, `f` steps the FLARM format through
 V6, V7, alternating and back to the configured one, and `?` lists the keys.
 Neither is stored. `g` prints the GSV sentences, and `n` pretends 4 FANET
-devices in range, then 25, then none. `p` is a short press on the button, `x` switches the device
+devices in range, then 25, then none. `v` switches receiving for the pilot on
+and steps it through FANET, ADS-L and FLARM, and `R` switches it off and on;
+neither is stored. `p` is a short press on the button, `x` switches the device
 off, `o` on again while it is charging, and `r` restarts it. Four keys bring
 about faults to see them dealt with: `1` sets the satellite receiver to one fix
 a second, `c` to GPS alone, `d` leaves it alone after switching it on until it
@@ -1538,12 +1544,12 @@ What is sent when:
 
 | | Frequency | Due, ms into the second | Measured on the air |
 |---|---|---|---|
-| FANET | 868.2 MHz | 20 to 300, when due | |
+| FANET | 868.2 MHz | 180 to 300, when due | 258 to 336 |
 | FLARM | 868.2 MHz | 470 to 540, every second | 486 to 568 |
 | ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame | 622 to 685 |
 | ADS-L LDR | 869.525 MHz | 710 to 775, every second | 733 to 806 |
 | ADS-L, lower channel | 868.2 MHz | 825 to 900, every other frame; 805 to 920 with a pulse-per-second clock | 856 to 911 |
-| FLARM, second slot | 868.4 MHz | 972 to 990, every second | |
+| FLARM, second slot | 868.4 MHz | 1000 to 1110, every second, keyed with the second before | 1007 to 1132 |
 
 A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
 10 ms to listen, and a few more inside the transmit call. The last column is
@@ -1556,23 +1562,29 @@ FLARM goes out in both slots, as dedicated FLARM devices do. Up to 0.6.1 it
 went in slot 0 only, so that a receiver on 868.2 MHz alone heard every frame;
 but devices that also send FANET listen and send FLARM in slot 1 only
 (SoftRF-MB issue 13), and for them that beacon was not there. The second frame
-is due before the second ends by this clock, although slot 1 runs to 1200 ms:
-a FLARM frame is keyed with the time, receivers take slot 1 as part of the
-second it began in, and a frame due after the next report has come in would
-carry the following one. With the format set to alternate, slot 0 and slot 1
+is due in the first 110 ms of the next second, which is 1000 to 1110 ms of
+the slot, and is keyed with the second the slot began in, as receivers expect
+and as the FANET+ devices do (their frames were logged up to 1320 ms). Before
+1000 ms the lower ADS-L frame has the radio. In 0.6.2 the window was 972 to
+990 ms, so that the key came out right without further thought; two beacons
+side by side then sent within milliseconds of each other every second, each
+deaf to the other while sending its own, and received each other in 3 % of
+the seconds in slot 1 against 55 % in slot 0 (issue 12). With the format set to alternate, slot 0 and slot 1
 carry different formats, and which gets which is pseudo-random per second
 (`proto::flarm::alternateFormat()`). A regular pattern met receivers in step:
 the ground station listens to one slot a second, the other one the next, and
 with the formats swapping by second it only ever heard V7. FANET's window starts at
-50 ms instead of 20, to leave the radio to that frame. LoRa is not slotted, but
+180 ms, to leave the radio to that frame. LoRa is not slotted, but
 it occupies the radio for tens of milliseconds and is kept clear of the rest.
 
 Nobody hops on the low data rate channel, so the two slots mean nothing to it.
 The spec defines no time slot for it either, but describes its receivers as
 listening in the Direct slot, 450 to 1000 ms (G.2.3), so that is where the
 frame goes: into the gap the other frames leave. A frame occupies the radio
-for up to 46 ms, from setting up the modem to being back in receive, and the
-host test holds the windows apart by that.
+for up to 46 ms, from setting up the modem to being back in receive. The host
+test holds the end of each window that far from the start of the next, and
+the deadline from the next one's deadline: a frame that had to wait until its
+deadline may delay the next one, which then still fits before its own.
 
 ### Where the second starts
 
@@ -1609,8 +1621,7 @@ clock on the reports exactly as on the T1000-E. The status field `pps` says
 which it is, and `lag` gives the measured time from the pulse to the end of the
 sentence, to compare with the 45 ms measured on the T1000-E from outside.
 
-Reception does not hop yet: it stays on 868.2 MHz and so hears FLARM from slot
-0 and ADS-L from slot 1 only.
+Reception follows the slots, see [Receiving FLARM and ADS-L](#receiving-flarm-and-adsl).
 
 ## Sharing the band
 
@@ -1685,10 +1696,13 @@ What that means in practice, while moving:
 
 | Switched on | With `lbt` | Without |
 |---|---|---|
-| FANET, every 2 s | every 2 s | about every 2.8 s |
-| FANET, every 1 s | nearly every second | about every 2.8 s |
-| FANET every 2 s, FLARM, ADS-L | all as set | FLARM and ADS-L most seconds, FANET not at all once the first minutes are over |
-| FANET every 1 s, FLARM, ADS-L | FLARM and ADS-L as set, FANET about every 1.4 s | as above |
+| FANET, every 5 s | every 5 s | every 5 s |
+| FANET every 5 s, FLARM, ADS-L | all as set | about a third of the FLARM and ADS-L frames lost, FANET hardly at all |
+
+FLARM twice and ADS-L once a second come to some 14 ms a second, FANET every
+5 s at the longer coding rate to 7 more, against the 25 the polite rule
+refills; the 1 % rule refills 9 (`test_everything_as_sent_fits_for_four_hours`,
+`test_without_listening_the_slotted_frames_do_not_fit`).
 
 ### A busy sky
 
@@ -1697,10 +1711,12 @@ FANET asks for the position interval to grow with the number of neighbours,
 receiver that runs, which this beacon by default does not have. What it has
 for nothing is the result of listening before every FLARM and ADS-L frame:
 `airtime::Load` keeps a running average of how often the channel was in use,
-over some 30 s. Each sender at one frame a second accounts for about 1.75 %
-(its 5 ms and the 2 ms of listening, of a slot of 400 ms), which gives an
-estimate of the neighbours and from it the factor, `airtime::fanetStretch()`:
-1 below 18 %, 2 from there, 3 from 35 %, at most 6. The status field `load` is
+over the last 48 attempts, some 16 s. A frame holds the channel for some 7 ms
+of a slot of 400, its 5 ms and the 2 ms of listening: a FLARM device, with
+one frame in each slot, comes to 1.75 % on each frequency, a beacon like this
+one, with three slotted frames a second, to about 2.6 %. Taken as 2 % a
+sender, that gives an estimate of the neighbours and from it the factor,
+`airtime::fanetStretch()`: 1 below 20 %, 2 from there, 3 from 40 %, at most 6. The status field `load` is
 that percentage. It is an estimate from other protocols' traffic, not a count
 of FANET devices, and nothing of it has been seen in a crowded sky yet.
 
@@ -1720,8 +1736,7 @@ slots now, `timing::flarmRxUpper()` and `adslRxUpper()`: 868.4 from 790 to
 in their slots, the ground station decodes all three protocols. Receiving a
 Skytraxx has not been tried, none was at hand.
 
-This beacon itself sends FLARM in the first slot on 868.2 only. Whether a
-FANET+ device listens for FLARM there at all is not known.
+This beacon sends FLARM in both slots since 0.6.2, see [Timing and channels](#timing-and-channels).
 
 ### Counting the neighbours
 
@@ -1734,7 +1749,7 @@ listening is matched to what it finds (`neighbours.h`, setting `autoRx`, on):
 | Level | When | Listening | Battery, estimated |
 |---|---|---|---|
 | 1 sniff | always while FANET is sent at its full rate | 10 s every 2 min | 2 % |
-| 2 watch | 3 devices in one window, or a load of 18 % | 15 s every minute | 7 % |
+| 2 watch | 3 devices in one window, or a load of 20 % | 15 s every minute | 7 % |
 | 3 full | 6 in one window, or 8 in the table | all the time between the frames | 25 % |
 
 Up at once, also in the middle of a window. Down from full after five minutes
@@ -1771,17 +1786,19 @@ second, it is deaf to FANET. A device that sends every 39 s, as a weather
 station does, is usually missed by a window of 10 s; for aircraft, which send
 at least every 10 s, that is different. **A real crowd has not been tried.**
 
-With FLARM in both slots and ADS-L twice a second, everything comes to some
-29 ms a second against the 25 the account refills, counted over both
-frequencies together, which is stricter than the 100 s an hour per 200 kHz the
-standard allows. The slotted frames lose nothing; FANET gives way to one every
-5.2 s on average instead of 5 (`test_everything_as_sent_fits_for_four_hours`).
+With FLARM in both slots and ADS-L once a second everything fits, counted
+over both frequencies together, which is stricter than the 100 s an hour per
+200 kHz the standard allows. FANET leaves two seconds' worth of FLARM and
+ADS-L in the account, `Radio::setAccess()`: two FLARM frames and one ADS-L
+frame a second. 0.6.2 counted ADS-L twice there, and its notes said FANET
+would give way to one every 5.2 s; both came from the wrong belief that
+ADS-L went out twice a second (issue 14).
 
 The status field `skip` counts the frames the account held back, and the page
 says so beside the counters while it is going up.
 
-Lying still, every protocol drops to one frame in ten seconds, which fits
-either way.
+Lying still, every protocol drops to one frame in ten seconds, FLARM to one
+in each slot, which fits either way.
 
 ### Listening
 
@@ -1829,7 +1846,7 @@ FANET is openly documented by its author:
 The implementation follows that document. Parameters for the European band:
 
 ```
-868.2 MHz, 250 kHz bandwidth, SF7, coding rate 4/5, sync word 0xF1, preamble 12
+868.2 MHz, 250 kHz bandwidth, SF7, coding rate 4/8 among fewer than 8 known neighbours and 4/5 otherwise, sync word 0xF1, preamble 12
 coordinates: latitude × 93206, longitude × 46603, 24 bit little endian
 header: type:6 | forward:1 | extended:1, vendor:8, address:16
 altitude 11 bit metres with a 4× scale bit, speed in 0.5 km/h with a 5× scale
@@ -1927,7 +1944,7 @@ Rules that shape the transmit side:
 | G.1.16 | A position may be at most 500 ms old when it goes out | the receiver reports four times a second (`$PAIR050,250`), and a frame is only built from a fix younger than that. A receiver that keeps reporting once a second is reported as `gHz` 1, and frames then go out anyway, too old |
 | G.1.16 | On the ground once every 10 seconds | while walking as well; Force air lifts it |
 | G.1.17 | Uncertified devices report their accuracy rather than all zeros | HFOM = 2 x HDOP x 6 m (G.1.14) |
-| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | with the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms), the frame on 868.2 MHz has to be on the air between 800 and 1000 ms |
+| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | C.5 is written for the HDR channel; on 868.2 and 868.4 the beacon keeps to it by choice. With the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms), the frame on 868.2 MHz is on the air between 800 and 1000 ms |
 | C.2 | Backoff after a busy channel 15 to 250 ms | ADS-L only; a frame whose backoff runs past its window is dropped for that second |
 | G.1.7-9 | The all-ones code of a field means "not available" | the largest values encode one below it (236 m/s, 61104 m, -118 m/s) |
 
@@ -2001,8 +2018,9 @@ would need protocol version 1, which Issue 1 receivers cannot read.
   [Feature status](#feature-status).
 - The threshold for listening before each frame has not been checked against
   a calibrated signal.
-- Without `lbt`, FLARM and ADS-L together use nearly the whole 1 % on their
-  own, and FANET is then sent rarely, see [Who gives way](#who-gives-way).
+- Without `lbt`, FLARM and ADS-L together need more than the 1 % allows:
+  about a third of their frames is lost, and FANET hardly goes out, see
+  [Who gives way](#who-gives-way). The switch is under Debug for that reason.
 - The configuration link is not encrypted, see
   [Who may configure](#who-may-configure).
 - The configuration page has only been used with a Chromium browser on Windows.
