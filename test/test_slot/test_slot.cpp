@@ -3,6 +3,7 @@
 #include <unity.h>
 
 #include "slot_clock.h"
+#include <initializer_list>
 
 using timing::SecondClock;
 using timing::SlotTimer;
@@ -404,6 +405,84 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 1000));
 }
 
+void test_flarm_takes_the_slot_adsl_leaves() {
+  using namespace timing;
+  const auto first = [](const Window& w) {
+    return int(w.begin) - kClockToleranceMs + kEmissionLeadMinMs;
+  };
+  const auto last = [](const Window& w) {
+    return int(w.deadline) + kClockToleranceMs + kEmissionEndMaxMs;
+  };
+  static constexpr int kRest = 100;
+  const auto rested = [](const Window& before, const Window& after, int afterOffset) {
+    return int(before.deadline) + kEmissionEndMaxMs + kRest <= int(after.deadline) + afterOffset;
+  };
+
+  // The plan: ADS-L in exactly one slot when it sends, in none otherwise.
+  TEST_ASSERT_TRUE(planSecond(true, true).adslInSlot0 && !planSecond(true, true).adslInSlot1);
+  TEST_ASSERT_TRUE(!planSecond(true, false).adslInSlot0 && planSecond(true, false).adslInSlot1);
+  TEST_ASSERT_FALSE(planSecond(false, true).adsl());
+  TEST_ASSERT_FALSE(planSecond(false, false).adsl());
+
+  // The narrow windows only where ADS-L takes the slot.
+  const SlotPlan upper = planSecond(true, true), lower = planSecond(true, false), none;
+  TEST_ASSERT_TRUE(&flarmWindow(upper, false) == &kFlarmWindow);
+  TEST_ASSERT_TRUE(&flarmWindow(lower, false) == &kFlarmWindowWide);
+  TEST_ASSERT_TRUE(&flarmWindow(lower, true)  == &kFlarmWindowWideLdr);
+  TEST_ASSERT_TRUE(&flarmWindow(none, false)  == &kFlarmWindowWide);
+  TEST_ASSERT_TRUE(&flarmUpperWindow(lower) == &kFlarmUpperWindow);
+  TEST_ASSERT_TRUE(&flarmUpperWindow(upper) == &kFlarmUpperWindowWide);
+  TEST_ASSERT_TRUE(&flarmUpperWindow(none)  == &kFlarmUpperWindowWide);
+
+  // Slot 0, wide: inside the slot, done with the radio before the lower ADS-L
+  // frame and leaving 868.2 its rest before that one's deadline, with and
+  // without the pulse; with LDR, done before the LDR window.
+  for (const Window* w : {&kFlarmWindowWide, &kFlarmWindowWideLdr}) {
+    TEST_ASSERT_TRUE(w->begin <= w->end && w->end <= w->deadline);
+    TEST_ASSERT_TRUE(first(*w) >= 400);
+    TEST_ASSERT_TRUE(last(*w) <= 800);
+    TEST_ASSERT_TRUE(w->deadline + kRadioBusyMaxMs <= kAdslLowerWindow.begin);
+    TEST_ASSERT_TRUE(w->deadline + kRadioBusyMaxMs <= kAdslLowerWindowPrecise.begin);
+    TEST_ASSERT_TRUE(rested(*w, kAdslLowerWindow, 0));
+    TEST_ASSERT_TRUE(rested(*w, kAdslLowerWindowPrecise, 0));
+    TEST_ASSERT_TRUE(rested(kFanetWindow, *w, 0));
+    TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= w->begin);
+  }
+  TEST_ASSERT_TRUE(kFlarmWindowWideLdr.deadline + kRadioBusyMaxMs <= kAdslLdrWindow.begin);
+
+  // Slot 1, wide: inside the slot and due within its second, after the upper
+  // ADS-L frame has left 868.4 its rest, and leaving the radio to FANET of
+  // the next second and 868.4 its rest before the next upper ADS-L frame.
+  const Window& u = kFlarmUpperWindowWide;
+  TEST_ASSERT_TRUE(u.begin <= u.end && u.end <= u.deadline);
+  TEST_ASSERT_TRUE(first(u) >= 800);
+  TEST_ASSERT_TRUE(last(u) <= 1200);
+  TEST_ASSERT_TRUE(u.deadline <= 1000);
+  TEST_ASSERT_TRUE(int(kAdslUpperWindow.deadline) + kEmissionEndMaxMs + kRest <= int(u.begin));
+  TEST_ASSERT_TRUE(kAdslLdrWindow.end + kRadioBusyMaxMs <= u.begin);
+  TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <= u.deadline);
+  TEST_ASSERT_TRUE(int(u.end) + kRadioBusyMaxMs - 1000 <= int(kFanetWindow.begin));
+  TEST_ASSERT_TRUE(rested(u, kAdslUpperWindow, 1000));
+
+  // Wider is the point: at least three times the room of the narrow ones.
+  TEST_ASSERT_TRUE(kFlarmWindowWide.end - kFlarmWindowWide.begin >=
+                   3 * (kFlarmWindow.end - kFlarmWindow.begin));
+  TEST_ASSERT_TRUE(u.end - u.begin >= 3 * (kFlarmUpperWindow.end - kFlarmUpperWindow.begin));
+}
+
+void test_a_second_is_marked_once() {
+  timing::SecondMark m;
+  TEST_ASSERT_TRUE(m.advance(1000));
+  TEST_ASSERT_FALSE(m.advance(1000));
+  TEST_ASSERT_FALSE(m.advance(1003));        // the estimate wobbles
+  TEST_ASSERT_FALSE(m.advance(998));
+  TEST_ASSERT_TRUE(m.advance(2001));
+  timing::SecondMark w;                      // across the wrap of millis()
+  TEST_ASSERT_TRUE(w.advance(0xFFFFFF00U));
+  TEST_ASSERT_FALSE(w.advance(0xFFFFFF02U));
+  TEST_ASSERT_TRUE(w.advance(0xFFFFFF00U + 1000U));
+}
+
 // ---------------------------------------------------------------------------
 extern "C" void test_flarm_is_received_on_the_channel_of_its_slot() {
   TEST_ASSERT_FALSE(timing::flarmRxUpper(400));      // slot 0, 868.2
@@ -450,6 +529,8 @@ int main() {
   RUN_TEST(test_slot_never_fires_without_sync);
   RUN_TEST(test_slot_does_not_fire_twice_when_the_phase_is_corrected);
   RUN_TEST(test_the_windows_stay_inside_their_slots);
+  RUN_TEST(test_flarm_takes_the_slot_adsl_leaves);
+  RUN_TEST(test_a_second_is_marked_once);
   RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
   RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
   return UNITY_END();

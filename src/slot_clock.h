@@ -163,6 +163,44 @@ constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
 // is due before the second ends by this clock, after the lower ADS-L frame.
 constexpr Window kFlarmUpperWindow{972, 990, 1000};
 
+// FLARM takes what ADS-L leaves. ADS-L sends in one slot a second, the
+// upper channel in slot 0 and the lower one in slot 1 by turns, and not at
+// all while it is off or not due. Which it will be is known when the second
+// begins (SlotPlan below), so the FLARM frame in the slot ADS-L leaves free
+// can be due anywhere in it. A narrow window makes beacons with this firmware
+// deaf to each other: the radio is taken for 31 to 50 ms per frame, and two
+// of them in the same 20 ms were measured to hear 3 % of each other's frames.
+//
+// Slot 0 without ADS-L: up to the end of the slot. The lower ADS-L frame that
+// may follow on 868.2 then waits for its 100 ms of rest, inside its window.
+// With LDR switched on, the slot ends where the LDR window begins.
+constexpr Window kFlarmWindowWide      {470, 690, 725};
+constexpr Window kFlarmWindowWideLdr   {470, 620, 660};
+// Slot 1 without ADS-L: from the start of the slot. After the upper ADS-L
+// frame on 868.4 the frequency has rested by then: 670 + 40 + 100 = 810.
+constexpr Window kFlarmUpperWindowWide {825, 960, 990};
+
+// What ADS-L does in a second, fixed when it begins.
+struct SlotPlan {
+  bool adslInSlot0 = false;     // the upper ADS-L frame, 868.4 MHz
+  bool adslInSlot1 = false;     // the lower ADS-L frame, 868.2 MHz
+  constexpr bool adsl() const { return adslInSlot0 || adslInSlot1; }
+};
+
+constexpr SlotPlan planSecond(bool adslWillSend, bool adslUpper) {
+  return SlotPlan{adslWillSend && adslUpper, adslWillSend && !adslUpper};
+}
+
+constexpr const Window& flarmWindow(const SlotPlan& plan, bool ldrOn) {
+  return plan.adslInSlot0 ? kFlarmWindow
+         : ldrOn          ? kFlarmWindowWideLdr
+                          : kFlarmWindowWide;
+}
+
+constexpr const Window& flarmUpperWindow(const SlotPlan& plan) {
+  return plan.adslInSlot1 ? kFlarmUpperWindow : kFlarmUpperWindowWide;
+}
+
 // ADS-L on its low data rate channel, 869.525 MHz. Nobody hops there, so the
 // two slots mean nothing to it; what binds it is the Direct slot, and the gap
 // the other frames leave. It is due once the radio is free of the upper frame
@@ -193,6 +231,25 @@ constexpr bool flarmRxUpper(uint32_t msIntoSecond) {
 constexpr bool adslRxUpper(uint32_t msIntoSecond) {
   return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
 }
+
+// Tells when a new UTC second has begun. The estimated start moves by a few
+// milliseconds from report to report, so two readings belong to the same
+// second when they are close, not when they are equal.
+class SecondMark {
+ public:
+  // True at the first call in a second, false for the rest of it.
+  bool advance(uint32_t secondStart) {
+    const uint32_t apart = secondStart - start_;     // wraps either way
+    if (seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U)) return false;
+    start_ = secondStart;
+    seen_  = true;
+    return true;
+  }
+
+ private:
+  uint32_t start_ = 0;
+  bool     seen_  = false;
+};
 
 // Decides, once per UTC second, when a transmission is due.
 class SlotTimer {

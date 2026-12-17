@@ -72,6 +72,12 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
+// What ADS-L does in the current second, fixed when it begins (planSlots()).
+// adslUpperChannel itself changes halfway, after the upper frame; the FLARM
+// windows have to stay the same for the whole second.
+timing::SecondMark slotSecond;
+timing::SlotPlan   slotPlan;
+
 // ADS-L alternates between its two channels from one frame to the next.
 bool adslUpperChannel = false;
 
@@ -1621,7 +1627,9 @@ void sendFlarmIn(bool upper) {
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
-  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  // The slot ADS-L leaves free this second is FLARM's to use in full.
+  const timing::Window& window = upper ? timing::flarmUpperWindow(slotPlan)
+                                       : timing::flarmWindow(slotPlan, cfg.adslLdrOn);
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
   if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
@@ -1745,6 +1753,19 @@ bool adslDue(uint32_t lastIdleMs) {
   return adslFixFresh();
 }
 
+// Fixes the slot plan when a new second begins. ADS-L is planned when it is on
+// and due: in flight every second, lying still every ten. Whether its fix is
+// fresh enough is decided when it goes out; a frame planned and then dropped
+// for that only costs FLARM the wider window for this one second.
+void planSlots() {
+  const uint32_t now = millis();
+  if (!utcClock.synced(now) || !slotSecond.advance(utcClock.secondStart(now))) return;
+  const bool adsl = cfg.adslOn && radio.ready() && haveFix() &&
+                    gps.date.isValid() && gps.time.isValid() &&
+                    ((motionActive() && sendAsAirborne()) || idleTrackingDue(lastIdleAdslMs));
+  slotPlan = timing::planSecond(adsl, adslUpperChannel);
+}
+
 void sendAdsl() {
   if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
@@ -1759,7 +1780,8 @@ void sendAdsl() {
       : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
                                : timing::kAdslLowerWindow;
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
-  if (!adslDue(lastIdleAdslMs)) return;
+  // Only in a second planned for it, where FLARM has left it the slot.
+  if (!slotPlan.adsl() || !adslFixFresh()) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
@@ -2936,6 +2958,7 @@ void loop() {
   continueReplay();
   handleButton();
   debugCommands();
+  planSlots();
   sendFanet();
   sendFlarm();
   sendAdsl();
