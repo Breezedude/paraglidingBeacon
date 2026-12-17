@@ -68,6 +68,7 @@ uint32_t txFlashMs      = 0;
 timing::SecondClock utcClock;
 timing::SlotTimer   fanetSlot;
 timing::SlotTimer   flarmSlot;
+timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
@@ -76,6 +77,7 @@ bool adslUpperChannel = false;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
+uint32_t lastIdleFlarmUpperMs = 0;
 uint32_t lastIdleAdslMs  = 0;
 uint32_t lastIdleLdrMs   = 0;
 
@@ -1604,7 +1606,8 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
 // 0.6 s into it.
 constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
 
-void sendFlarm() {
+// One FLARM frame, in the first slot on 868.2 MHz or the second on 868.4.
+void sendFlarmIn(bool upper) {
   if (!cfg.flarmOn || !radio.ready() || !haveFix()) return;
   // The frame is keyed on the time of transmission, so a wrong clock is as
   // useless to a receiver as a wrong position.
@@ -1616,13 +1619,15 @@ void sendFlarm() {
   // read it. No frame is better than that one.
   if (millis() - lastFixMs > kFlarmMaxReportAgeMs) return;
 
-  // Once per second, at a random moment inside the first slot. Receivers are
-  // on this frequency only for that part of the second.
-  if (!flarmSlot.due(utcClock, timing::kFlarmWindow, millis(),
-                     uint32_t(random(0x7FFFFFFF)))) return;
+  // Once per second in each slot, at a random moment inside it. Receivers are
+  // on each frequency only for that part of the second.
+  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
+  uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
+  if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
-  if (!motionActive() && !idleTrackingDue(lastIdleFlarmMs)) return;
+  if (!motionActive() && !idleTrackingDue(lastIdle)) return;
 
   const gnss::Position& fix = gnssFilter.position();
 
@@ -1639,7 +1644,8 @@ void sendFlarm() {
   s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
                              gps.time.hour(), gps.time.minute(), gps.time.second());
 
-  // Alternating keeps receivers that only understand the older format served.
+  // Alternating keeps receivers that only understand the older format served,
+  // see proto::flarm::alternateFormat().
 #if BENCH_KEYS
   const uint8_t wanted = flarmFormatOverride >= 0 ? uint8_t(flarmFormatOverride) : cfg.flarmProto;
 #else
@@ -1648,21 +1654,26 @@ void sendFlarm() {
   proto::flarm::Format fmt;
   if      (wanted == 6) fmt = proto::flarm::Format::V6;
   else if (wanted == 7) fmt = proto::flarm::Format::V7;
-  else fmt = (radio.flarmCount() & 1) ? proto::flarm::Format::V7
-                                      : proto::flarm::Format::V6;
+  else fmt = proto::flarm::alternateFormat(s.utcSeconds, upper);
   lastFrameWasV7 = (fmt == proto::flarm::Format::V7);
 
   uint8_t frame[proto::flarm::kFrameBytes];
   proto::flarm::buildFrame(s, fmt, frame);
 
   const uint32_t txStartMs = millis();
-  const Radio::Result r = radio.sendFlarm(frame, sizeof(frame));
-  debugTx(lastFrameWasV7 ? "flarm7" : "flarm6", r, txStartMs);
+  const Radio::Result r = radio.sendFlarm(frame, sizeof(frame), upper);
+  debugTx(upper ? (lastFrameWasV7 ? "flarm7-upper" : "flarm6-upper")
+                : (lastFrameWasV7 ? "flarm7" : "flarm6"), r, txStartMs);
   if (r == Radio::Result::Busy &&
-      flarmSlot.defer(utcClock, timing::kFlarmWindow, millis(), radio.retryDelayMs())) return;
+      slot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
-  lastIdleFlarmMs = millis();
+  lastIdle = millis();
   if (r == Radio::Result::Sent) flashTx();
+}
+
+void sendFlarm() {
+  sendFlarmIn(false);
+  sendFlarmIn(true);
 }
 
 // ADS-L category (spec G.1.3) for the FANET aircraft type from the config,

@@ -82,6 +82,8 @@ def percentile(values, p):
 SLOTS = {
     "flarm6":     (400, 800),
     "flarm7":     (400, 800),
+    "flarm6-upper": (800, 1200),
+    "flarm7-upper": (800, 1200),
     "adsl-upper": (450, 800),
     "adsl-lower": (800, 1000),
     "adsl-ldr":   (450, 1000),

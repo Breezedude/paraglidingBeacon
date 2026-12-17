@@ -215,7 +215,8 @@ bool Radio::select(Mode mode, float frequencyMhz) {
 void Radio::setAccess(bool lbt, bool flarmOn, bool adslOn) {
   lbt_ = lbt;
   budget_.setRule(lbt ? airtime::kPolite : airtime::kDutyCycle, millis());
-  reserveUs_ = kReserveSeconds * ((flarmOn ? kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
+  // Two frames of each a second.
+  reserveUs_ = kReserveSeconds * 2 * ((flarmOn ? kFlarmCostUs : 0) + (adslOn ? kAdslCostUs : 0));
 }
 
 // Starts receiving from standby. The LR2021 answers "parameter error" to the
@@ -344,8 +345,9 @@ Radio::Result Radio::sendFanet(const uint8_t* data, size_t len) {
   return r;
 }
 
-Radio::Result Radio::sendFlarm(const uint8_t* data, size_t len) {
-  const Result r = send(Mode::Flarm, kLowerChannel, data, len, kFlarmCostUs, 0);
+Radio::Result Radio::sendFlarm(const uint8_t* data, size_t len, bool upperChannel) {
+  const Result r = send(Mode::Flarm, upperChannel ? kUpperChannel : kLowerChannel, data, len,
+                        kFlarmCostUs, 0);
 
   // The FSK settings are sent afresh for the next frame. A run of consecutive
   // frames on one configuration was once seen to stop being received after

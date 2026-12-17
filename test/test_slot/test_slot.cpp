@@ -349,6 +349,10 @@ void test_the_windows_stay_inside_their_slots() {
   // Slot 1, 800 to 1200 ms.
   TEST_ASSERT_TRUE(first(kAdslLowerWindow) >= 800);
   TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1200);
+  TEST_ASSERT_TRUE(first(kFlarmUpperWindow) >= 800);
+  TEST_ASSERT_TRUE(last(kFlarmUpperWindow) <= 1200);
+  // and due within the second it is keyed with
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline <= 1000);
 
   // Every ADS-L frame also has to lie inside the Direct slot, 450 to 1000 ms.
   // The low data rate channel has no other slot than that.
@@ -373,6 +377,14 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(int(kAdslLowerWindowPrecise.deadline) + kEmissionEndMaxMs <= 1000);
   TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <=
                    kAdslLowerWindowPrecise.deadline);
+  // FLARM's second frame comes after the lower ADS-L frame, also with the
+  // wider window of a pulse clock, and leaves the radio before FANET's window
+  // of the next second opens.
+  TEST_ASSERT_TRUE(kAdslLowerWindow.end + kRadioBusyMaxMs <= kFlarmUpperWindow.begin);
+  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + kRadioBusyMaxMs <= kFlarmUpperWindow.deadline);
+  TEST_ASSERT_TRUE(kAdslLowerWindowPrecise.deadline + kRadioBusyMaxMs <=
+                   kFlarmUpperWindow.deadline);
+  TEST_ASSERT_TRUE(int(kFlarmUpperWindow.end) + kRadioBusyMaxMs - 1000 <= int(kFanetWindow.begin));
   // And LoRa stays clear of all of them.
   TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
 }

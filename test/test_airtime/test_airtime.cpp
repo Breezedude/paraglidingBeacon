@@ -196,6 +196,38 @@ void test_three_protocols_fit_for_a_whole_flight() {
   TEST_ASSERT_EQUAL_UINT32(240 * 30, r.fanetSent);
 }
 
+// What 0.6.2 sends in flight with everything on: FLARM in both slots, ADS-L
+// twice a second, one frame on each frequency, and FANET every 5 s with the
+// longer coding rate it uses among few neighbours. That is some 29 ms a
+// second against the 25 the account refills: over four hours the slotted
+// frames lose nothing, and FANET gives way to one every 5.2 s on average.
+void test_everything_as_sent_fits_for_four_hours() {
+  const uint32_t flarmUs = fskUs(52, 8, 8, 100000);
+  const uint32_t adslUs  = fskUs(48, 8, 8, 100000);
+  const uint32_t fanetUs = loraUs(15, 7, 250000, 8, 12);
+  const uint32_t reserve = 2 * 2 * (flarmUs + adslUs);
+  Budget budget;
+  budget.setRule(kPolite, 0);
+  unsigned lost = 0, fanetSent = 0;
+  uint32_t fanetDueAt = 0;
+  for (uint32_t s = 0; s < 4 * 3600U; ++s) {
+    const uint32_t t = s * 1000U;
+    if (t >= fanetDueAt && budget.affordable(t + 100, fanetUs, reserve)) {
+      budget.charge(t + 100, fanetUs);
+      ++fanetSent;
+      fanetDueAt = t + 5000;
+    }
+    const uint32_t at[4]   = {500, 640, 870, 985};
+    const uint32_t cost[4] = {flarmUs, adslUs, adslUs, flarmUs};
+    for (int i = 0; i < 4; ++i) {
+      if (budget.affordable(t + at[i], cost[i])) budget.charge(t + at[i], cost[i]);
+      else ++lost;
+    }
+  }
+  TEST_ASSERT_EQUAL_UINT32(0, lost);
+  TEST_ASSERT_TRUE(fanetSent > 4 * 3600 / 5 * 95 / 100);
+}
+
 // Booked at how long the driver's transmit call takes, 13 ms for the short
 // frames and 30 ms for FANET as measured on a T1000-E, the same flight does
 // not fit: this is what the firmware did, and why FANET went quiet.
@@ -283,6 +315,7 @@ int main() {
   RUN_TEST(test_the_budget_is_used_not_just_respected);
   RUN_TEST(test_switching_to_the_stricter_rule_clips);
   RUN_TEST(test_three_protocols_fit_for_a_whole_flight);
+  RUN_TEST(test_everything_as_sent_fits_for_four_hours);
   RUN_TEST(test_booking_the_call_instead_of_the_frame_starves_fanet);
   RUN_TEST(test_fanet_every_second_beside_the_others_is_thinned_out);
   RUN_TEST(test_load_says_nothing_before_it_knows);

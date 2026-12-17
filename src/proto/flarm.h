@@ -22,6 +22,20 @@ namespace proto::flarm {
 
 enum class Format : uint8_t { V6, V7 };
 
+// The format for a frame when both are sent in turn. Two frames a second, one
+// in each slot, always of different formats, so that both are on the air every
+// second. Which slot gets which is pseudo-random per second: receivers listen
+// to one slot in a pattern of their own, alternating by second, or only every
+// fourth second, and any regular pattern on this side met one of them in step,
+// so that it only ever heard one format. Seen with a ground station that
+// alternates its slot by second.
+inline Format alternateFormat(uint32_t utcSeconds, bool secondSlot) {
+  uint32_t h = utcSeconds * 2654435761u;     // Knuth's multiplicative hash
+  h ^= h >> 16;
+  return ((h ^ (secondSlot ? 1u : 0u)) & 1u) ? Format::V7 : Format::V6;
+}
+
+
 enum class Aircraft : uint8_t {
   Unknown = 0, Glider, TowPlane, Helicopter, Parachute, DropPlane,
   HangGlider, Paraglider, Powered, Jet, Ufo, Balloon, Zeppelin, Uav,

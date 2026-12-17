@@ -10,6 +10,9 @@
 //      FLARM         868.2 MHz           868.4 MHz
 //      ADS-L, OGN    868.4 MHz           868.2 MHz
 //
+//  FLARM goes out in both, as dedicated FLARM devices do; ADS-L alternates
+//  between the two frequencies with every frame (spec C.2.5), two a second.
+//
 //  Receivers hop between the two in step with this, so a frame sent at the
 //  right frequency but in the wrong slot is simply not heard. A ground station
 //  listening on one frequency all the time does not show the problem, which is
@@ -152,6 +155,14 @@ constexpr Window kAdslLowerWindow {825, 900, 925};   // slot 1, 868.2 MHz
 // not been measured: the board with a pulse line is the X1.
 constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
 
+// FLARM's second slot, on 868.4 MHz. Devices that also send FANET listen and
+// send there only (SoftRF-MB issue 13), so a beacon in slot 0 alone may not be
+// seen by them. The slot runs to 1200 ms, but the frame is keyed with the
+// second, and receivers take slot 1 as belonging to the second it began in:
+// sent after the next report has come in, it would carry the wrong one. So it
+// is due before the second ends by this clock, after the lower ADS-L frame.
+constexpr Window kFlarmUpperWindow{972, 990, 1000};
+
 // ADS-L on its low data rate channel, 869.525 MHz. Nobody hops there, so the
 // two slots mean nothing to it; what binds it is the Direct slot, and the gap
 // the other frames leave. It is due once the radio is free of the upper frame
@@ -160,7 +171,7 @@ constexpr Window kAdslLdrWindow   {710, 775, 810};
 
 // LoRa frames are not slotted, but they occupy the radio for some tens of
 // milliseconds, so they are kept clear of the windows above.
-constexpr Window kFanetWindow     { 20, 300, 380};
+constexpr Window kFanetWindow     { 50, 300, 380};
 
 // ---- receiving -----------------------------------------------------------------
 // FLARM has two slots a second in Europe: 400 to 800 ms on 868.2 MHz and 800

@@ -39,13 +39,14 @@ class Radio {
   void setAccess(bool lbt, bool flarmOn, bool adslOn);
 
   Result sendFanet(const uint8_t* data, size_t len);
+  // FLARM's first slot is on the lower channel, its second on the upper one.
+  Result sendFlarm(const uint8_t* data, size_t len, bool upperChannel);
   // FANET's coding rate, 4/5 to 4/8, for the frames sent from now on. A
   // receiver reads it from each frame's header, so listening is not affected.
   void setFanetCodingRate(uint8_t denominator);
 
   // Always on the lower channel, which is where receivers listen for FLARM in
   // the first slot of the second.
-  Result sendFlarm(const uint8_t* data, size_t len);
 
   // ADS-L uses both channels; which one is right depends on the slot the
   // caller is transmitting in.

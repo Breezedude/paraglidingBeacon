@@ -27,7 +27,36 @@
 using namespace proto;
 
 // Required by the test framework; nothing to set up or tear down here.
-extern "C" void setUp() {}
+extern "C" void test_flarm_formats_reach_every_listening_pattern() {
+  using proto::flarm::alternateFormat;
+  using proto::flarm::Format;
+  // Who listens how, over two minutes: slot 0 only, slot 1 only, slot by the
+  // parity of the second either way, slot 1 every fourth second.
+  struct Pattern { int (*slot)(uint32_t); };
+  const auto onlyFirst  = [](uint32_t) { return 0; };
+  const auto onlySecond = [](uint32_t) { return 1; };
+  const auto byParity   = [](uint32_t s) { return int(s & 1); };
+  const auto byParity2  = [](uint32_t s) { return int((s + 1) & 1); };
+  const auto everyFourth = [](uint32_t s) { return (s % 4) == 3 ? 1 : -1; };
+  int (*patterns[])(uint32_t) = {onlyFirst, onlySecond, byParity, byParity2, everyFourth};
+  const uint32_t start = 1797459000u;
+  for (auto pattern : patterns) {
+    unsigned v6 = 0, v7 = 0;
+    for (uint32_t s = start; s < start + 120; ++s) {
+      const int slot = pattern(s);
+      if (slot < 0) continue;
+      (alternateFormat(s, slot == 1) == Format::V7 ? v7 : v6)++;
+    }
+    TEST_ASSERT_TRUE(v6 > 0 && v7 > 0);
+    TEST_ASSERT_UINT_WITHIN((v6 + v7) / 3 + 2, (v6 + v7) / 2, v6);   // roughly half each
+  }
+  // and the two slots of one second always differ
+  for (uint32_t s = start; s < start + 1000; ++s) {
+    TEST_ASSERT_TRUE(alternateFormat(s, false) != alternateFormat(s, true));
+  }
+}
+
+void setUp() {}
 extern "C" void tearDown() {}
 
 // ---------------------------------------------------------------------------
@@ -1120,5 +1149,6 @@ int main(int, char**) {
   RUN_TEST(test_nmea_traffic_needs_both_positions);
   RUN_TEST(test_nmea_weather_leaves_unknown_fields_empty);
 
+  RUN_TEST(test_flarm_formats_reach_every_listening_pattern);
   return UNITY_END();
 }
