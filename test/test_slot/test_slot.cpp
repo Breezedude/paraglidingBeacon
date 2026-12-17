@@ -387,6 +387,21 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(int(kFlarmUpperWindow.end) + kRadioBusyMaxMs - 1000 <= int(kFanetWindow.begin));
   // And LoRa stays clear of all of them.
   TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
+
+  // With listening before talk a frequency rests for 100 ms after each frame
+  // (airtime.h). The next frame on the same one may then have to wait, but
+  // has to fit before its own deadline even when the one before went out at
+  // its latest. 868.2: FANET, FLARM in slot 0, the lower ADS-L frame, and
+  // FANET of the next second; 868.4: the upper ADS-L frame, FLARM in slot 1.
+  static constexpr int kRest = 100;
+  const auto rested = [](const Window& before, const Window& after, int afterOffset) {
+    return int(before.deadline) + kEmissionEndMaxMs + kRest <= int(after.deadline) + afterOffset;
+  };
+  TEST_ASSERT_TRUE(rested(kFanetWindow, kFlarmWindow, 0));
+  TEST_ASSERT_TRUE(rested(kFlarmWindow, kAdslLowerWindow, 0));
+  TEST_ASSERT_TRUE(rested(kAdslLowerWindowPrecise, kFanetWindow, 1000));
+  TEST_ASSERT_TRUE(rested(kAdslUpperWindow, kFlarmUpperWindow, 0));
+  TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 1000));
 }
 
 // ---------------------------------------------------------------------------
