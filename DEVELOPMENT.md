@@ -1538,12 +1538,12 @@ What is sent when:
 
 | | Frequency | Due, ms into the second | Measured on the air |
 |---|---|---|---|
-| FANET | 868.2 MHz | 50 to 300, when due | |
+| FANET | 868.2 MHz | 110 to 300, when due | |
 | FLARM | 868.2 MHz | 470 to 540 when the upper ADS-L frame follows; otherwise 470 to 690 (620 with LDR on), every second | 486 to 568 (narrow window) |
 | ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame | 622 to 685 |
 | ADS-L LDR | 869.525 MHz | 710 to 775, every second | 733 to 806 |
 | ADS-L, lower channel | 868.2 MHz | 825 to 900, every other frame; 805 to 920 with a pulse-per-second clock | 856 to 911 |
-| FLARM, second slot | 868.4 MHz | 972 to 990 after the lower ADS-L frame; otherwise 825 to 960, every second | |
+| FLARM, second slot | 868.4 MHz | 972 to 1060 after the lower ADS-L frame; otherwise 825 to 1060, every second | |
 
 FLARM takes the slot ADS-L leaves. Which slot ADS-L uses in a second, or
 whether it sends at all, is fixed when the second begins (`planSlots()`,
@@ -1553,6 +1553,12 @@ to 50 ms per frame, and two beacons with 0.6.2 side by side received 55 % of
 each other's FLARM frames in slot 0 (70 ms window) and 3 % in slot 1 (18 ms),
 over ten minutes with Force air. Each second now has one wide FLARM window;
 with ADS-L off or lying still, both are wide.
+
+FLARM in slot 1 may be due past 1000 ms, up to 1100. The frame is keyed with
+the second its slot began in (`timing::slotUnixTime()`), not with that of the
+last report, which by then may be the next one; receivers take slot 1 as part
+of the second it began in. `SlotTimer` lets such a window run into the next
+second. FANET starts at 110 ms to leave the radio to that frame.
 
 A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
 10 ms to listen, and a few more inside the transmit call. The last column is

@@ -1607,9 +1607,9 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
   }
 }
 
-// How old the receiver's last report may be for its time to be the current
-// second: reports come at least once a second, and the frame goes out 0.5 to
-// 0.6 s into it.
+// How old the receiver's last report may be for its time to tell the second:
+// reports come at least once a second, and the frame goes out 0.47 to 1.1 s
+// into its slot's second.
 constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
 
 // One FLARM frame, in the first slot on 868.2 MHz or the second on 868.4.
@@ -1649,8 +1649,12 @@ void sendFlarmIn(bool upper) {
   s.airborne    = sendAsAirborne();
   s.address     = (uint32_t(cfg.flarmVendor) << 16) | cfg.flarmDevId;
   s.aircraft    = flarmAircraft(cfg.acType);
-  s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
-                             gps.time.hour(), gps.time.minute(), gps.time.second());
+  // Keyed with the second the slot began in. Slot 1 runs past the end of it,
+  // when the report of the next second may already be in.
+  const uint32_t nowMs = millis();
+  uint32_t slotStart = utcClock.secondStart(nowMs);
+  if (upper && utcClock.msIntoSecond(nowMs) < 500) slotStart -= 1000;
+  s.utcSeconds  = timing::slotUnixTime(gnssUnixTime(), utcClock.secondStart(lastFixMs), slotStart);
 
   // Alternating keeps receivers that only understand the older format served,
   // see proto::flarm::alternateFormat().

@@ -157,11 +157,23 @@ constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
 
 // FLARM's second slot, on 868.4 MHz. Devices that also send FANET listen and
 // send there only (SoftRF-MB issue 13), so a beacon in slot 0 alone may not be
-// seen by them. The slot runs to 1200 ms, but the frame is keyed with the
-// second, and receivers take slot 1 as belonging to the second it began in:
-// sent after the next report has come in, it would carry the wrong one. So it
-// is due before the second ends by this clock, after the lower ADS-L frame.
-constexpr Window kFlarmUpperWindow{972, 990, 1000};
+// seen by them. The frame is keyed with the second, and receivers take slot 1
+// as belonging to the second it began in. The key is therefore the slot's
+// second (slotUnixTime()), not that of the last report, and the frame may be
+// due past 1000 ms, after the lower ADS-L frame, up to where the slot ends:
+// 1100 + 40 + 35 = 1175. FANET of the next second waits for it.
+constexpr Window kFlarmUpperWindow{972, 1060, 1100};
+
+// The UTC second, as Unix time, that a slot belongs to: the one it began in.
+// From the last report, its second and where that second began by the local
+// clock. Slot 1 runs into the next second, and by then the report of that one
+// may have come in.
+constexpr uint32_t slotUnixTime(uint32_t reportUnix, uint32_t reportSecondStartMs,
+                                uint32_t slotSecondStartMs) {
+  const int32_t apart = int32_t(slotSecondStartMs - reportSecondStartMs);
+  return apart >= 0 ? reportUnix + uint32_t((apart + 500) / 1000)
+                    : reportUnix - uint32_t((-apart + 500) / 1000);
+}
 
 // FLARM takes what ADS-L leaves. ADS-L sends in one slot a second, the
 // upper channel in slot 0 and the lower one in slot 1 by turns, and not at
@@ -176,9 +188,10 @@ constexpr Window kFlarmUpperWindow{972, 990, 1000};
 // With LDR switched on, the slot ends where the LDR window begins.
 constexpr Window kFlarmWindowWide      {470, 690, 725};
 constexpr Window kFlarmWindowWideLdr   {470, 620, 660};
-// Slot 1 without ADS-L: from the start of the slot. After the upper ADS-L
-// frame on 868.4 the frequency has rested by then: 670 + 40 + 100 = 810.
-constexpr Window kFlarmUpperWindowWide {825, 960, 990};
+// Slot 1 without ADS-L: from the start of the slot to where it ends, as the
+// narrow one. After the upper ADS-L frame on 868.4 the frequency has rested
+// by then: 670 + 40 + 100 = 810.
+constexpr Window kFlarmUpperWindowWide {825, 1060, 1100};
 
 // What ADS-L does in a second, fixed when it begins.
 struct SlotPlan {
@@ -208,8 +221,9 @@ constexpr const Window& flarmUpperWindow(const SlotPlan& plan) {
 constexpr Window kAdslLdrWindow   {710, 775, 810};
 
 // LoRa frames are not slotted, but they occupy the radio for some tens of
-// milliseconds, so they are kept clear of the windows above.
-constexpr Window kFanetWindow     { 50, 300, 380};
+// milliseconds, so they are kept clear of the windows above. FANET begins
+// once the FLARM frame of slot 1 has let go of the radio: 1060 + 46 - 1000.
+constexpr Window kFanetWindow     {110, 300, 380};
 
 // ---- receiving -----------------------------------------------------------------
 // FLARM has two slots a second in Europe: 400 to 800 ms on 868.2 MHz and 800
@@ -266,7 +280,12 @@ class SlotTimer {
   bool defer(const SecondClock& clock, const Window& window, uint32_t nowMs,
              uint32_t delayMs);
 
+  // Windows may reach past 1000 ms, into the next second, up to 1200 at most;
+  // a frame due there belongs to the second it was picked in.
+
  private:
+  uint32_t elapsed(const SecondClock& clock, uint32_t nowMs) const;
+
   uint32_t second_ = 0;       // start of the second the state belongs to
   uint16_t offset_ = 0;       // chosen moment within it
   bool     armed_  = false;   // a moment was chosen and not yet used

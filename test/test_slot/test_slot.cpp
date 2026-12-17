@@ -352,8 +352,7 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1200);
   TEST_ASSERT_TRUE(first(kFlarmUpperWindow) >= 800);
   TEST_ASSERT_TRUE(last(kFlarmUpperWindow) <= 1200);
-  // and due within the second it is keyed with
-  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline <= 1000);
+  // keyed with the slot's second, so it may be due past 1000 (slotUnixTime()).
 
   // Every ADS-L frame also has to lie inside the Direct slot, 450 to 1000 ms.
   // The low data rate channel has no other slot than that.
@@ -403,6 +402,63 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(rested(kAdslLowerWindowPrecise, kFanetWindow, 1000));
   TEST_ASSERT_TRUE(rested(kAdslUpperWindow, kFlarmUpperWindow, 0));
   TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 1000));
+}
+
+void test_a_window_reaches_into_the_next_second() {
+  SecondClock c;
+  SlotTimer t;
+  const Window w{972, 1060, 1100};
+  unsigned fired = 0;
+  uint32_t lastFire = 0;
+  for (uint32_t s = 0; s < 20; ++s) {
+    for (uint32_t ms = 0; ms < 1000; ++ms) {
+      const uint32_t now = kOrigin + s * 1000 + ms;
+      if (now == reportAt(s)) c.onReport(now);
+      if (s == 0 && ms < timing::kSentenceLatencyMs) continue;     // not synced yet
+      if (t.due(c, w, now, s * 7919u + 3)) {
+        // Inside the window of the second before, or late in this one.
+        TEST_ASSERT_TRUE(ms >= w.begin || ms < uint32_t(w.end - 1000));
+        if (fired) TEST_ASSERT_TRUE(now - lastFire > 500);
+        lastFire = now;
+        ++fired;
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(fired >= 19 && fired <= 20);
+}
+
+void test_a_deferral_crosses_the_second() {
+  SecondClock c;
+  SlotTimer t;
+  const Window w{972, 1060, 1100};
+  c.onReport(reportAt(0));
+  TEST_ASSERT_TRUE(t.due(c, w, kOrigin + 990, 0));
+  TEST_ASSERT_TRUE(t.defer(c, w, kOrigin + 990, 30));
+  TEST_ASSERT_FALSE(t.due(c, w, kOrigin + 1010, 0));
+  TEST_ASSERT_TRUE(t.due(c, w, kOrigin + 1020, 0));
+  // Busy again, and the report of the next second comes in meanwhile.
+  TEST_ASSERT_TRUE(t.defer(c, w, kOrigin + 1020, 40));
+  c.onReport(reportAt(1));
+  TEST_ASSERT_FALSE(t.due(c, w, kOrigin + 1055, 0));
+  TEST_ASSERT_TRUE(t.due(c, w, kOrigin + 1060, 0));
+  // Past the deadline no deferral is taken.
+  TEST_ASSERT_FALSE(t.defer(c, w, kOrigin + 1090, 20));
+  // And the next second picks its own moment as usual.
+  bool fired = false;
+  for (uint32_t ms = 1100; ms < 2100; ++ms) fired |= t.due(c, w, kOrigin + ms, 7);
+  TEST_ASSERT_TRUE(fired);
+}
+
+void test_the_slot_keeps_its_second() {
+  using timing::slotUnixTime;
+  // Report of second 1000 began at local 5000.
+  TEST_ASSERT_EQUAL_UINT32(1000, slotUnixTime(1000, 5000, 5000));
+  TEST_ASSERT_EQUAL_UINT32(1001, slotUnixTime(1000, 5000, 6003));
+  // Slot 1 of second 1000, sent when the report of 1001 is in.
+  TEST_ASSERT_EQUAL_UINT32(1000, slotUnixTime(1001, 6000, 4998 + 2));
+  TEST_ASSERT_EQUAL_UINT32(1000, slotUnixTime(1001, 6002, 5000));
+  // Across the wrap of millis().
+  TEST_ASSERT_EQUAL_UINT32(1000, slotUnixTime(1001, 0x00000100U, 0x00000100U - 1000U));
 }
 
 void test_flarm_takes_the_slot_adsl_leaves() {
@@ -457,7 +513,6 @@ void test_flarm_takes_the_slot_adsl_leaves() {
   TEST_ASSERT_TRUE(u.begin <= u.end && u.end <= u.deadline);
   TEST_ASSERT_TRUE(first(u) >= 800);
   TEST_ASSERT_TRUE(last(u) <= 1200);
-  TEST_ASSERT_TRUE(u.deadline <= 1000);
   TEST_ASSERT_TRUE(int(kAdslUpperWindow.deadline) + kEmissionEndMaxMs + kRest <= int(u.begin));
   TEST_ASSERT_TRUE(kAdslLdrWindow.end + kRadioBusyMaxMs <= u.begin);
   TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <= u.deadline);
@@ -467,7 +522,9 @@ void test_flarm_takes_the_slot_adsl_leaves() {
   // Wider is the point: at least three times the room of the narrow ones.
   TEST_ASSERT_TRUE(kFlarmWindowWide.end - kFlarmWindowWide.begin >=
                    3 * (kFlarmWindow.end - kFlarmWindow.begin));
-  TEST_ASSERT_TRUE(u.end - u.begin >= 3 * (kFlarmUpperWindow.end - kFlarmUpperWindow.begin));
+  // In slot 1 even the window after the lower ADS-L frame has room now.
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.end - kFlarmUpperWindow.begin >= 80);
+  TEST_ASSERT_TRUE(u.end - u.begin >= 200);
 }
 
 void test_a_second_is_marked_once() {
@@ -531,6 +588,9 @@ int main() {
   RUN_TEST(test_the_windows_stay_inside_their_slots);
   RUN_TEST(test_flarm_takes_the_slot_adsl_leaves);
   RUN_TEST(test_a_second_is_marked_once);
+  RUN_TEST(test_a_window_reaches_into_the_next_second);
+  RUN_TEST(test_a_deferral_crosses_the_second);
+  RUN_TEST(test_the_slot_keeps_its_second);
   RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
   RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
   return UNITY_END();

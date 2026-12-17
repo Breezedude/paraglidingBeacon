@@ -70,6 +70,14 @@ uint32_t SecondClock::msIntoSecond(uint32_t nowMs) const {
 }
 
 // ---------------------------------------------------------------------------
+// Milliseconds since the start of the second the state belongs to. Past its
+// end, in the second after it, they go on counting from 1000.
+uint32_t SlotTimer::elapsed(const SecondClock& clock, uint32_t nowMs) const {
+  const uint32_t ahead = clock.secondStart(nowMs) - second_;   // wraps
+  const bool next = ahead >= 500U && ahead < 1500U;
+  return clock.msIntoSecond(nowMs) + (next ? 1000U : 0U);
+}
+
 bool SlotTimer::due(const SecondClock& clock, const Window& window,
                     uint32_t nowMs, uint32_t entropy) {
   if (!clock.synced(nowMs)) {
@@ -84,7 +92,14 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
   // readings belong to the same second when they are close, not when they are
   // equal. The subtraction wraps in either direction.
   const uint32_t apart = start - second_;
-  const bool sameSecond = seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U);
+  bool sameSecond = seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U);
+
+  // A window that reaches into the next second still belongs to the second it
+  // began in, until its moment has come or its deadline has passed.
+  if (!sameSecond && seen_ && armed_ && window.deadline > 1000U &&
+      elapsed(clock, nowMs) < window.deadline) {
+    sameSecond = true;
+  }
 
   if (!sameSecond) {
     const uint32_t span = uint32_t(window.end) - uint32_t(window.begin);
@@ -96,7 +111,7 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
 
   if (!armed_) return false;
 
-  const uint32_t ms = clock.msIntoSecond(nowMs);
+  const uint32_t ms = elapsed(clock, nowMs);
   if (ms < offset_) return false;
 
   // One chance per second. Past the deadline the frame would leave in the
@@ -108,7 +123,7 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
 bool SlotTimer::defer(const SecondClock& clock, const Window& window,
                       uint32_t nowMs, uint32_t delayMs) {
   if (!clock.synced(nowMs) || !seen_) return false;
-  const uint32_t target = clock.msIntoSecond(nowMs) + delayMs;
+  const uint32_t target = elapsed(clock, nowMs) + delayMs;
   if (target >= window.deadline) return false;
   offset_ = uint16_t(target);
   armed_  = true;
