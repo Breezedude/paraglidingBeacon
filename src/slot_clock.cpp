@@ -4,7 +4,7 @@ namespace timing {
 
 // ---------------------------------------------------------------------------
 void SecondClock::onReport(uint32_t nowMs) {
-  const uint32_t estimate = nowMs - kSentenceLatencyMs;
+  const uint32_t estimate = nowMs - latencyMs_;
 
   // After a gap the old reports say nothing about the present.
   if (count_ && nowMs - lastMs_ > kSyncTimeoutMs) {

@@ -93,6 +93,9 @@ struct LiveStatus {
   // What does not change while running, reported in the hello.
   const char *board;        // "T1000-E" or "X1"
   bool     baro, imu, mag;  // sensors found
+  bool     haptic;          // a vibration motor was found
+  int8_t   chargeState;     // -1 unknown, 0 not charging, 1 charging, 2 charged
+  bool     usbLine;         // the board's own USB detection, where it has one
   uint32_t flashBytes;      // external flash, 0 if it did not answer
 };
 
@@ -140,6 +143,11 @@ void bleSetReplayCb(ReplayCb fn);
 // True while a client is waiting to be confirmed. The confirmation is a short
 // press on the device itself, which is the point: it cannot be given remotely.
 bool bleAuthPending();
+void bleServiceErrors(int32_t out[4]);   // results of setting the services up
+
+// Whether a client is connected, and whether one has been let in.
+bool bleConnected();
+bool bleLinkOpen();
 
 // Confirms the waiting client and hands it its key. Returns false when there
 // was none to confirm, or more than one: a press cannot say which of two it

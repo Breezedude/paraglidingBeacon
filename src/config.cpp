@@ -100,6 +100,7 @@ void cfgSetDefaults() {
   // current per frame, and in return the airtime limit is 100 s an hour
   // rather than 36 s. Without it FANET has to be thinned out to stay in 1 %.
   cfg.lbt     = true;
+  cfg.haptic  = false;
 
   // Vario tones are a choice, switched on in the page or by a double tap.
   cfg.vario   = false;
@@ -137,6 +138,7 @@ void cfgToJson(JsonObject o) {
   o["nameMs"]   = cfg.nameMs;
   o["txPower"]  = cfg.txPower;
   o["lbt"]      = cfg.lbt;
+  o["haptic"]   = cfg.haptic;
   o["vario"]    = cfg.vario;
   o["rxOn"]     = cfg.rxOn;
   o["autoRx"]   = cfg.autoRx;
@@ -242,6 +244,7 @@ bool cfgApplyJson(JsonObjectConst o) {
   if (!o["rxOn"].isNull())     cfg.rxOn     = jsonBool(o["rxOn"]);
   if (!o["autoRx"].isNull())   cfg.autoRx   = jsonBool(o["autoRx"]);
   if (!o["lbt"].isNull())      cfg.lbt      = jsonBool(o["lbt"]);
+  if (!o["haptic"].isNull())   cfg.haptic   = jsonBool(o["haptic"]);
   if (!o["vario"].isNull())    cfg.vario    = jsonBool(o["vario"]);
   if (o["rxProto"].is<int>())  cfg.rxProto  = (uint8_t)constrain((int)o["rxProto"], 0, 2);
 

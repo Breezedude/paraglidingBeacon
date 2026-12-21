@@ -489,6 +489,10 @@
         <div class=lb><b data-i18n=sounds></b></div>
         <div class=ctl><span class=slide><input id=buzzer type=range min=0 max=100 step=5><span class=out id=buzzerOut></span></span></div>
       </div>
+      <div class="row sw-row" id=hapticRow hidden>
+        <div class=lb><b data-i18n=haptic></b><small data-i18n=hapticHint></small></div>
+        <div class=ctl><label><input id=haptic type=checkbox class=hid><span class=sw></span></label></div>
+      </div>
       <div class="row sw-row">
         <div class=lb><b data-i18n=vario></b><small data-i18n=varioHint></small></div>
         <div class=ctl><label><input id=vario type=checkbox class=hid><span class=sw></span></label></div>
@@ -615,6 +619,8 @@ const TEXT = {
     badVendorAny: 'Hersteller: 00, FE und FF sind keine Adressen',
     badAdslAny: 'ADS-L: 0 oder eine gültige Adresse',
     device: 'Gerät', sounds: 'Signaltöne',
+    haptic: 'Vibration', hapticHint: 'beim Ein- und Ausschalten und als Bestätigung eines Tastendrucks; zum Ausprobieren',
+    charged: 'voll',
     vario: 'Vario-Töne', varioHint: 'im Flug; auch per Doppeltipp', autoOff: 'Auto-Aus ohne Bewegung', zeroOff: '0 = aus',
     cutoff: 'Abschaltspannung', nameEvery: 'FANET-Name senden alle', zeroNever: '0 = nie',
     gpsStandby: 'GPS-Standby', gpsStandbyHint: 'schnellerer Start, etwas Akku im Ruhezustand',
@@ -691,6 +697,8 @@ const TEXT = {
     badVendorAny: 'Manufacturer: 00, FE and FF are no addresses',
     badAdslAny: 'ADS-L: 0 or a valid address',
     device: 'Device', sounds: 'Sounds',
+    haptic: 'Vibration', hapticHint: 'on switching on and off, and to confirm a press; to try out',
+    charged: 'full',
     vario: 'Vario tones', varioHint: 'in flight; also by double tap', autoOff: 'Auto-off without movement', zeroOff: '0 = off',
     cutoff: 'Cut-off voltage', nameEvery: 'Send FANET name every', zeroNever: '0 = never',
     gpsStandby: 'GPS standby', gpsStandbyHint: 'faster start, a little battery while off',
@@ -1038,6 +1046,7 @@ function onHello(m){
   // Only firmware that knows the channel is offered its switch.
   $('ldrRow').hidden = !(m.caps || []).includes('ldr');
   $('autoRxRow').hidden = !(m.caps || []).includes('autorx');
+  $('hapticRow').hidden = !(m.caps || []).includes('haptic');
   // Likewise the way back to the device's own address, and the test switch.
   $('idResetRow').hidden = !(m.caps || []).includes('idreset');
   $('dbgAnyRow').hidden  = !(m.caps || []).includes('anyaddr');
@@ -1195,7 +1204,8 @@ function showStatus(m){
   $('stSat').textContent = m.satU !== undefined ? m.satU + ' / ' + (m.sat ?? 0) : String(m.sat ?? 0);
   $('stBat').innerHTML  = (m.batP !== undefined ? m.batP + ' %' : '–') +
     (m.bat !== undefined ? ' <small>' + m.bat + ' V</small>' : '') +
-    (m.chg ? ' <small>' + t('charging') + '</small>' : '');
+    (m.chgSt === 2 ? ' <small>' + t('charged') + '</small>'
+     : m.chg || m.chgSt === 1 ? ' <small>' + t('charging') + '</small>' : '');
   const pct = Math.max(0, Math.min(100, Number(m.batP) || 0));
   $('batGauge').className = 'gauge' + (pct < 15 ? ' low' : pct < 35 ? ' mid' : '');
   $('batGauge').firstElementChild.style.width = pct + '%';
@@ -1373,7 +1383,7 @@ setInterval(() => {
 }, 5000);
 
 // ---- form ------------------------------------------------------------------
-const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','ldr','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto','autoRx'];
+const PLAIN = ['pilot','acType','online','fanet','flarm','adsl','ldr','lbt','vario','adslTable','gnssVrtc','rxOn','rxProto','autoRx','haptic'];
 const HEXF  = { vendor: 2, devId: 4, fVendor: 2, fDevId: 4, adslAddr: 6 };
 
 const hex   = (v, d) => '0x' + Number(v || 0).toString(16).toUpperCase().padStart(d, '0');

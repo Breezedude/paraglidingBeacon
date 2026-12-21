@@ -37,6 +37,20 @@ UF2_FAMILY = "0xADA52840"
 MBR_SIZE  = 0x1000
 APP_START = 0x27000
 
+# The image is filled up to the end of its last flash page. Seeed's bootloader
+# on the T1000-E for LoRaWAN ("UF2 Bootloader 1.00") was seen to leave a last
+# page that is only partly covered with what the previous firmware had there
+# (issue 3). Erased flash reads 0xFF, so filling with it changes nothing for
+# any other bootloader.
+FLASH_PAGE = 0x1000
+
+
+def fill_last_page(memory):
+    end = max(memory) + 1
+    for address in range(end, (end + FLASH_PAGE - 1) // FLASH_PAGE * FLASH_PAGE):
+        memory[address] = 0xFF
+    return memory
+
 # The SoftDevice describes itself in a block 0x2000 into its image.
 SD_INFO        = MBR_SIZE + 0x2000
 SD_MAGIC       = 0x51B1E5DB
@@ -148,20 +162,22 @@ def make_uf2(source, target, env):
         print("*** UF2: uf2conv.py not found (%s), skipping" % uf2conv)
         return
 
-    if not convert(hex_path, uf2_path):
+    application = read_hex(hex_path)
+    filled_hex = env.subst("$BUILD_DIR/${PROGNAME}-filled.hex")
+    write_hex(filled_hex, fill_last_page(dict(application)))
+    if not convert(filled_hex, uf2_path):
         return
 
     stack = softdevice()
     if stack is None:
         return
-    application = read_hex(hex_path)
     if min(application) < APP_START:
         print("*** UF2: the application starts below 0x%X, no full image" % APP_START)
         return
 
     merged = dict(stack)
     merged.update(application)
-    write_hex(full_hex, merged)
+    write_hex(full_hex, fill_last_page(merged))
     convert(full_hex, full_uf2)
 
     print("To install: hold the button, plug USB in twice, copy a .uf2 onto the drive")

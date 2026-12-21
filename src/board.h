@@ -91,6 +91,17 @@ struct Board {
 
   // Open circuit voltage in millivolts at 100, 90, ... 0 percent.
   const uint16_t *batteryCurve;
+
+  // How long after the start of a second its position sentence has arrived,
+  // see timing::kSentenceLatencyMs. Measured per board against NTP.
+  uint16_t gnssLatencyMs;
+
+  // The charger's status lines and the USB detection, where the board has
+  // them (X1: Seeed's block diagram, and Meshtastic's CHARGE_STA, CHARGE_DONE
+  // and CHARGER_DET).
+  uint8_t chargingPin;
+  uint8_t chargedPin;
+  uint8_t usbDetectPin;
 };
 
 // Asks the radio which board this is. Called first in setup(), before any

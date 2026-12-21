@@ -423,6 +423,15 @@ void test_adsl_is_received_on_the_channel_of_its_slot() {
   TEST_ASSERT_FALSE(timing::adslRxUpper(850));       // second slot, 868.2
 }
 
+void test_latency_is_set_per_board() {
+  timing::SecondClock c;
+  c.setLatencyMs(75);
+  for (uint32_t s = 0; s < 5; ++s) c.onReport(kOrigin + s * 1000 + 75);
+  const uint32_t now = kOrigin + 4 * 1000 + 300;
+  TEST_ASSERT_TRUE(c.synced(now));
+  TEST_ASSERT_UINT32_WITHIN(1, 300, c.msIntoSecond(now));
+}
+
 void setUp() {}
 extern "C" void tearDown() {}
 
@@ -455,5 +464,6 @@ int main() {
   RUN_TEST(test_the_windows_stay_inside_their_slots);
   RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
   RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
+  RUN_TEST(test_latency_is_set_per_board);
   return UNITY_END();
 }

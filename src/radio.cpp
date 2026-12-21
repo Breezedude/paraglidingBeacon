@@ -479,6 +479,7 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   // over the bus on every pass instead would keep the bus and the processor
   // busy for nothing.
   if (digitalRead(PIN_LR_IRQ) == LOW) return 0;
+  irqSeen_ |= chip_->irqFlags();
 
   if (!chip_->frameReceived()) {
     chip_->clearIrq();
@@ -487,6 +488,8 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   }
 
   size_t len = chip_->frameLength();
+  ++rxDone_;
+  lastLen_ = uint16_t(len);
   if (len == 0 || len > cap) {
     chip_->clearIrq();
     resumeReceive();

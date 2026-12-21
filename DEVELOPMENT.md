@@ -21,9 +21,10 @@ day to day use see [README.md](README.md).
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
 | Listen before talk, airtime account | host tested; runs on a T1000-E, where listening takes 10 ms a frame; the threshold is unchecked |
 | Current while switched off | reasoned from the circuit, not measured |
-| MeshTracker X1 (LR2021, barometer) | written from Seeed's block diagram and the Meshtastic board definition; **not yet run on a device** |
-| Pulse per second on the X1 | host tested; **not yet run on a device**, and whether P0.04 carries the pulse is not confirmed |
-| Board detection | the T1000-E side confirmed by its radio reply; the LR2021 reply is from the data sheet |
+| MeshTracker X1 (LR2021, barometer) | runs on a device here: FANET, FLARM and ADS-L decoded by a ground station, FANET and FLARM received from a T1000-E, NMEA and barometer over Bluetooth. Not flown yet |
+| Pulse per second on the X1 | on P0.04, confirmed on a device; sets the second (`pps` 2) |
+| Board detection | confirmed by both radio replies |
+| Blue LED, vibration, charger lines on the X1 | on a device; the vibration was felt, the charging state `1` not yet seen |
 | Vario: fusion and baro-only filter | ported from UltraBeep with its host tests; flown there, not here |
 | Vario tones on the buzzer | **not yet heard on a device**; the pitches are a first guess for this piezo |
 | `$LK8EX1` to XCTrack | format as UltraBeep sends it; needs the X1 |
@@ -218,8 +219,8 @@ too early, so an X1 was taken for a T1000-E and run with its pins: the GNSS
 held in reset, the sensor bus on the wrong lines, the driver for the wrong
 radio. The first report from a real X1 was a device that did not start and
 was reset by the watchdog once a minute. The framing is taken from RadioLib's
-LR2021 driver; what the chip in the X1 actually answers is in the start-up
-text on the USB port (`radio reply`), and still to be seen. The external flash is
+LR2021 driver; an X1 answers `07 21 01 18 00` (`radio reply` in the start-up
+text on the USB port). The external flash is
 asked for its JEDEC id in the same pass, which gives its size; the result is
 in the serial log and in `hello`.
 
@@ -231,19 +232,37 @@ the only published pin list. Its pins as used here:
 |---|---|---|
 | LR2021 | same SPI pins; IRQ on DIO8, no antenna switch, LDO, TCXO 1.6 V | |
 | GNSS EN / RESET / VRTC | P1.11 / P0.08 / P1.13 | P1.11 is EN too; P0.08 is VRTC, P1.13 the flash supply |
-| GNSS SINT / RINT / PPS | P0.30 / P0.29 / P0.04 | The sources disagree about P0.04: Seeed and SoftRF call it the pulse line, Meshtastic an ADC input. It is only ever read, see [Where the second starts](#where-the-second-starts) |
+| GNSS SINT / RINT / PPS | P0.30 / P0.29 / P0.04 | The sources disagree about P0.04: Seeed and SoftRF call it the pulse line, Meshtastic an ADC input. It is the pulse, seen on a device; read without a pull resistor, see [Where the second starts](#where-the-second-starts) |
 | I²C SDA / SCL | P1.15 / P1.14 | GNSS RST / RESETB |
 | Sensor supply | P1.07 | same |
 | Haptic driver enable (DRV2605) | P1.05 | buzzer enable |
-| LEDs red / green / blue | P0.03 / P0.24 / P0.28 | red and green the same; blue held off |
+| LEDs red / green / blue | P0.03 / P0.24 / P0.28 | red and green the same; blue for Bluetooth |
+| Charger CHG / DONE, open drain, low active | P1.03 / P1.04 | |
+| USB present | P0.05 | |
 | Flash supply | P0.15 | GNSS RINT |
 | RTC supply | P0.09 | |
 | SPA06-003 barometer | I²C `0x77` | |
 | LSM6DSO, BMM350 (planned) | I²C `0x6A`, `0x14` | |
 | External flash | GD25Q64, 8 MB | also 8 MB, read from the device |
 
-The battery curve is the X1's own, for its higher-voltage cell. The haptic
-driver and the RTC are held off; the buzzer has no enable line on the X1.
+The battery curve is the X1's own, for its higher-voltage cell. The RTC is
+held off; the buzzer has no enable line on the X1.
+
+What the X1 has beyond the T1000-E, and how it is used:
+
+- **Blue LED:** while a client waits for the button it flickers along with
+  the green and red; while one is connected it blinks once a second, half a
+  second after the green, with green and red dark meanwhile.
+- **DRV2605L vibration driver** (I²C `0x5A`, enable P1.05), run for an LRA
+  with ROM library 6 as in Meshtastic. Off unless `haptic` is set: a buzz with
+  the switch-on tones, a double click with the switch-off tones, a click for a
+  press that was acted on. The effect plays by itself once started, so it
+  runs alongside the tones. `caps` has `haptic` when the driver answers.
+- **Charger lines:** `chgSt` in the status, so the page can tell charging from
+  full.
+
+The X1's buzzer hardly gets quieter with a smaller duty cycle; the pitch
+shifts a little instead. The volume setting does next to nothing there.
 
 ### Traps worth knowing about
 
@@ -389,7 +408,7 @@ does not repeat it every second:
 | `board` | `T1000-E` or `X1` |
 | `flash` | external flash in bytes, `0` if it did not answer |
 | `addr` | the address the device has by itself, as a number; what `resetId` goes back to |
-| `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu` and `mag` when those sensors were found. The page shows the ADS-L LDR switch only for `ldr` |
+| `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu`, `mag` and `haptic` when those parts were found. The page shows the ADS-L LDR switch only for `ldr`, the vibration switch only for `haptic` |
 
 The rules that let either side grow without breaking the other: unknown
 commands get an error, unknown fields are ignored, absent fields keep their
@@ -424,6 +443,7 @@ refuse a second one while the first is in the air.
 | `lbt` | listen before talk; off keeps to the 1 % duty cycle |
 | `vario` | vario tones on the buzzer, see [Vario](#vario) |
 | `buzzer` | 0–100 % |
+| `haptic` | vibration with switching on and off and for presses, where there is a motor (X1); off by default |
 | `lowVoltMv` | cutoff voltage, `0` disables |
 | `autoOffMin` | motion timeout in minutes, `0` disables |
 
@@ -492,6 +512,7 @@ re-derives the identity when the file is older, keeping every other setting.
 | `spd`, `clb`, `hdg` | speed in km/h, climb in m/s (from the barometer where there is one), track in degrees |
 | `bat`, `batP` | battery volts and percent |
 | `chg` | USB VBUS present, i.e. charging |
+| `chgSt` | only where the charger's lines are wired (X1): `0` not charging, `1` charging, `2` charged |
 | `tx`, `txF`, `txA`, `txL` | FANET, FLARM, ADS-L and ADS-L LDR frame counts |
 | `skip` | frames held back by the airtime account |
 | `busy` | times the channel was found in use before a frame |
@@ -743,9 +764,20 @@ no serial port in update mode, which rules out the procedure above, and does
 not accept a bootloader file on its drive, but that an application for
 SoftDevice 7.3.0, Meshtastic in that case, installs on it as it is.
 
+One has been looked at since (issue 3), together with Seeed's bootloader
+image (`UF2 Bootloader 1.00`, model `Seeed T1000-E for LoRaWAN`). It compares
+none of the values this firmware leaves in `GPREGRET`, so the configuration
+page cannot start its update mode, and it starts that mode whenever the button
+is held at reset, which a long press for switching on is. It also left the
+last flash page of a file unwritten when the page was only partly filled;
+`uf2_postbuild.py` now pads both files to a full page, which does nothing to
+other bootloaders. Switching on and updating would work differently from every
+other device, so that variant is listed as not supported.
+
 The MeshTracker X1 enters update mode the same way as the T1000-E, by the
 button and a double connection of its USB-C plug, according to the SoftRF
-instructions for that board. Not tried here either.
+instructions for that board. From the computer, the 1200 baud touch works as
+on the T1000-E; its bootloader then shows a serial port, not a drive.
 
 ### Licences
 
@@ -925,6 +957,16 @@ already, which the LR2021 refuses. It is started from standby now
 (`Radio::startReceiveFresh()`); the status field `rxerr` counts the starts
 that still fail; it is in the `st` line on the USB port, not in the status
 sent to the page. Not tried on an X1.
+
+**On an X1 here** (0.6.3): the board, the LR2021 and every protocol work;
+what the reports above left untried is confirmed. Fixed on the way:
+
+- FLARM and ADS-L were never received. The LR2021 detected the preamble and
+  never found the sync word: RadioLib switches on an 8 bit preamble detector,
+  which these short preambles do not satisfy. `Lr2021Modem` sends the packet
+  parameters once more with the detector off.
+- The pulse line read low with a pull-down, see [Where the second starts](#where-the-second-starts).
+- The button lost presses, see [Button](#button).
 
 While running, a receiver whose fix times are a second apart for 15 s is set
 up again from step 1, three times a session at most (`again:` in the start-up
@@ -1206,9 +1248,17 @@ tones on the ground, so the pilot can hear it work by raising the device; the
 sink alarm and the weak-lift tick stay off on the ground, where every time the
 device is put down would set them off.
 
+### Button
+
+The button's edges are taken by an interrupt, with the time they happened, and
+bounces within 25 ms are ignored. Read in the main loop instead, a press was
+seen late or not at all whenever the loop was held up, by a transmission for
+up to 46 ms or by saving the settings for most of a second, and a contact that
+bounced turned a double press into three on an X1.
+
 ### Double tap
 
-A short press is answered only once no second one has followed within 500 ms,
+A short press is answered only once no second one has followed within 300 ms,
 so the status beep comes that much later than before. Two short presses toggle
 `vario`, store it like any setting and send the new configuration to every
 connected configuration client, so the page does not show a stale switch.
@@ -1607,8 +1657,10 @@ rather than sent in the wrong slot.
 
 The X1 has a pulse line. Its rising edge is the start of the second, noted by
 an interrupt to the millisecond, and with it the lower ADS-L window grows from
-75 to 115 ms. The firmware has never seen that line, so
-it is believed only while it behaves like one (`SecondClock::pulseState()`):
+75 to 115 ms. The receiver drives it weakly: with the pull-down the firmware
+first set, the line read low all the time. It is read without a pull resistor.
+The pulse is believed only while it behaves like one
+(`SecondClock::pulseState()`):
 
 - edges one second apart, within 20 ms, three in a row
 - the last one less than 2.5 s ago
@@ -1619,7 +1671,9 @@ Anything else, a floating pin, a line that carries something other than the
 pulse, a receiver that pulses before it has aligned itself to UTC, leaves the
 clock on the reports exactly as on the T1000-E. The status field `pps` says
 which it is, and `lag` gives the measured time from the pulse to the end of the
-sentence, to compare with the 45 ms measured on the T1000-E from outside.
+sentence, to compare with the 45 ms measured on the T1000-E from outside. On
+an X1 `lag` is 65 to 100 ms, so its latency for the time without a pulse is
+set to 75 ms (`Board::gnssLatencyMs`).
 
 Reception follows the slots, see [Receiving FLARM and ADS-L](#receiving-flarm-and-adsl).
 

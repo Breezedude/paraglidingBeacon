@@ -7,9 +7,9 @@ and is set up from a web page in your browser.
 
 One firmware file serves both devices. The MeshTracker X1 is a target in its
 own right, as a sensor box for your flight app, and so is its version with a
-motion sensor, announced for spring 2027. Support for both is written. It is
-**not yet tested**, for one reason only: the hardware is ordered and has not
-arrived.
+motion sensor, announced for spring 2027. The X1 runs and is tested on the
+bench; it has not been flown yet. The version with motion sensor is written
+from the data sheets and not yet tested.
 
 It is firmware for the European 868 MHz band, and a hobby project: see
 [Before you fly with it](#before-you-fly-with-it).
@@ -75,8 +75,8 @@ four characters.
 |---|---|---|
 | **SenseCAP T1000-E for Meshtastic** | the device this firmware is developed and flown on | `firmware.uf2` |
 | SenseCAP T1000-E for MeshCore | same hardware, not tested | `firmware.uf2`, if `INFO_UF2.TXT` on the update drive names SoftDevice S140 7.3.0 |
-| SenseCAP T1000-E for LoRaWAN | same hardware, Seeed's own bootloader, not tested. A user reports that Meshtastic firmware installs on it as it is, which this firmware should then do too. Seeed warns against other firmware on it | `firmware.uf2` at your own risk, never `firmware-full.uf2` |
-| **Seeed MeshTracker X1** | a target of this firmware; written, **not yet run on a device** because none has arrived here yet | `firmware.uf2` |
+| SenseCAP T1000-E for LoRaWAN | **not supported.** Same hardware, but Seeed's own bootloader: a long press when switching on starts its update mode, and the settings page cannot. Seeed warns against other firmware on it | — |
+| **Seeed MeshTracker X1** | runs on a device here, all protocols sent and received; not flown yet | `firmware.uf2` |
 | Seeed MeshTracker X1 with motion sensor (IMU) | announced for spring 2027; its motion sensor and magnetometer are supported in the code, written from the data sheets | `firmware.uf2` |
 
 What the devices differ in:
@@ -149,6 +149,7 @@ Good to know:
 | **Position lost** | — | Amber returns | Two falling tones, after ten seconds |
 | **Settings page asking for access** | Press briefly to allow | Alternating green and red | Two-tone question; a click as you press, then a rising confirmation |
 | **Transmitting** | — | Short green flash for each transmission | — |
+| **Settings page connected** (X1) | — | Short blue blink once a second, between the green ones | — |
 | **Lying still** | — | Very short green blink once a second | — |
 | **Check status** | Press briefly | — | Single beep, a moment after you release |
 | **Vario tones on / off** | Press twice quickly | — | Three rising tones (on) or falling tones (off) |
@@ -174,6 +175,8 @@ In short: **amber means waiting, green flashes mean working.**
 - **The settings page has to be allowed once** with a press on the button,
   within ten seconds; a low double tone says that the time is up. A browser
   you allowed connects without asking from then on.
+- **The X1 can vibrate** with switching on and off and when a press was
+  taken: switch **Vibration** on in the settings page.
 - **Vario tones only sound in flight**, and for a minute after switching them
   on, so that you can try them by raising the device.
 

@@ -423,6 +423,7 @@ void fillStatus(JsonDocument &doc) {
   doc["bat"]   = serialized(String(st.battV, 2));
   doc["batP"]  = st.battPct;
   doc["chg"]   = st.charging;
+  if (st.chargeState >= 0) doc["chgSt"] = st.chargeState;
   doc["tx"]    = st.fanetTx;      // FANET frame count
   doc["txF"]   = st.flarmTx;      // FLARM frame count
   doc["txA"]   = st.adslTx;       // ADS-L frame count
@@ -480,6 +481,7 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
       s_status(st);
       if (st.hasPps) caps.add("pps");
       if (st.baro) caps.add("baro");
+      if (st.haptic) caps.add("haptic");
       if (st.imu)  caps.add("imu");
       if (st.mag)  caps.add("mag");
     }
@@ -743,6 +745,18 @@ void bleWriteNmea(const char *line, size_t len) {
 }
 
 // ---------------------------------------------------------------------------
+bool bleConnected() {
+  for (const Link &link : s_links)
+    if (link.active) return true;
+  return false;
+}
+
+bool bleLinkOpen() {
+  for (const Link &link : s_links)
+    if (link.active && link.open) return true;
+  return false;
+}
+
 bool bleAuthPending() {
   for (const Link &link : s_links)
     if (link.active && link.pending) return true;
@@ -903,6 +917,10 @@ void bleSendName(const proto::Name &n, uint32_t ageSec) {
 }
 
 // ---------------------------------------------------------------------------
+int32_t s_serviceErr[4] = {-1, -1, -1, -1};   // nmea, config, their tx, rx
+
+void bleServiceErrors(int32_t out[4]) { for (int i = 0; i < 4; ++i) out[i] = s_serviceErr[i]; }
+
 void bleBegin(const char *devName) {
   // Has to happen before begin(); afterwards the configuration is fixed.
   Bluefruit.configPrphConn(kMaxMtu, kEventLength, kNotifyQueue,
@@ -945,7 +963,7 @@ void bleBegin(const char *devName) {
   // The serial service is put together by hand instead of using the library's
   // class: that one sends through a call that waits, and keeps a receive
   // buffer nothing here would read.
-  nmeaService.begin();
+  s_serviceErr[0] = nmeaService.begin();
   nmeaTx.setProperties(CHR_PROPS_NOTIFY);
   nmeaTx.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   nmeaTx.setMaxLen(kMaxPayload);
@@ -957,16 +975,16 @@ void bleBegin(const char *devName) {
   nmeaRx.begin();
 
   // Open at the Bluetooth level; who may use it is decided by handleLocked().
-  configService.begin();
+  s_serviceErr[1] = configService.begin();
   configTx.setProperties(CHR_PROPS_NOTIFY);
   configTx.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   configTx.setMaxLen(kMaxPayload);
-  configTx.begin();
+  s_serviceErr[2] = configTx.begin();
   configRx.setProperties(CHR_PROPS_WRITE | CHR_PROPS_WRITE_WO_RESP);
   configRx.setPermission(SECMODE_NO_ACCESS, SECMODE_OPEN);
   configRx.setMaxLen(kMaxPayload);
   configRx.setWriteCallback(onConfigWrite, false);
-  configRx.begin();
+  s_serviceErr[3] = configRx.begin();
 
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();

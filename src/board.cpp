@@ -35,6 +35,10 @@ const Board kT1000E = {
     /* flashPower   */ 45,   // P1.13
     /* rtcPower     */ kNoPin,
     kCurveT1000E,
+    /* gnssLatencyMs */ 45,
+    /* chargingPin  */ kNoPin,
+    /* chargedPin   */ kNoPin,
+    /* usbDetectPin */ kNoPin,
 };
 
 const Board kX1 = {
@@ -58,6 +62,13 @@ const Board kX1 = {
     /* flashPower   */ 15,   // P0.15: the T1000-E's GNSS wake line
     /* rtcPower     */ 9,    // P0.09, an NFC pin unless the UICR says otherwise
     kCurveX1,
+    // At one fix a second, the only rate its receiver takes, the sentence is
+    // complete 72 to 100 ms after the second, 81 in the middle (0.6.3, one X1,
+    // 120 s against NTP). The clock goes by the earliest of five reports.
+    /* gnssLatencyMs */ 75,
+    /* chargingPin  */ 35,   // P1.03
+    /* chargedPin   */ 36,   // P1.04
+    /* usbDetectPin */ 5,    // P0.05
 };
 
 const Board *s_board = &kT1000E;

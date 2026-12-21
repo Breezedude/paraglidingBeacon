@@ -59,6 +59,7 @@ class ChipDriver {
   virtual int16_t readFrame(uint8_t *buf, size_t len) = 0;
   virtual float   frameRssi() = 0;
   virtual void    clearIrq() = 0;
+  virtual uint32_t irqFlags() = 0;       // raw, for diagnosis
 
   // Lowest power state: oscillator supply released, no retention.
   virtual void sleep() = 0;

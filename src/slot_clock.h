@@ -39,7 +39,7 @@ namespace timing {
 // earliest of five, which is what the clock goes by, about 44 ms. One device
 // and one receiver firmware, so the windows below still allow for an error of
 // kClockToleranceMs either way.
-constexpr uint32_t kSentenceLatencyMs = 45;
+constexpr uint32_t kSentenceLatencyMs = 45;     // T1000-E; the X1 sets its own
 constexpr int      kClockToleranceMs  = 35;
 
 // A frame is not on the air the moment it is due. Measured on the same
@@ -85,6 +85,11 @@ class SecondClock {
   // Call when the position sentence of a report has been received in full.
   void onReport(uint32_t nowMs);
 
+  // How long after the second that is, for the receiver of this board. The
+  // T1000-E's is kSentenceLatencyMs; the X1's receiver takes longer.
+  void setLatencyMs(uint32_t ms) { latencyMs_ = ms; }
+  uint32_t latencyMs() const { return latencyMs_; }
+
   // Call with the local time of each rising edge of the pulse-per-second line.
   void onPulse(uint32_t edgeMs);
 
@@ -123,6 +128,7 @@ class SecondClock {
   uint32_t refMs_  = 0;                     // local time of a second boundary
   uint32_t lastMs_ = 0;                     // when the last report came in
 
+  uint32_t latencyMs_   = kSentenceLatencyMs;
   uint32_t pulseMs_     = 0;                // local time of the last edge
   bool     pulseSeen_   = false;
   uint8_t  pulseSteady_ = 0;                // intervals of one second in a row

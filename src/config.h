@@ -26,7 +26,7 @@
 #define FANET_VENDOR_ID  0xBD
 
 // Firmware version, reported to configuration clients. Raise on every release.
-#define FW_VERSION       "0.6.3"
+#define FW_VERSION       "0.7.0"
 
 struct Config {
   uint8_t  version;
@@ -53,6 +53,7 @@ struct Config {
   uint32_t nameMs;       // name interval, up to 2000 s: does not fit 16 bits
   int8_t   txPower;      // dBm
   bool     lbt;          // listen before talk, see airtime.h
+  bool     haptic;       // vibrate on switching on and off and to confirm
   bool     vario;        // vario tones on the buzzer
   bool     rxOn;         // listen for other aircraft, off saves current
   bool     autoRx;       // listen as much as it takes to count the neighbours

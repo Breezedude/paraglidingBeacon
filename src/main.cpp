@@ -35,6 +35,7 @@
 #include "proto/sensor_nmea.h"
 #include "radio.h"
 #include "neighbours.h"
+#include "haptic.h"
 #include "sats_in_view.h"
 #include "slot_clock.h"
 #include "vario_sensors.h"
@@ -402,6 +403,8 @@ void melodyFixLost() { beep(1568, 90); beep(1175, 220); }
 void melodyAskPairing() {
   for (uint8_t i = 0; i < 2; ++i) { beep(1319, 70); delay(60); beep(988, 70); delay(140); }
 }
+void feel(haptic::Effect e) { if (cfg.haptic) haptic::play(e); }
+
 void melodyPaired() { beep(988, 70); beep(1319, 70); beep(1760, 160); }
 void melodyOn()    { beep(880, 80); beep(1175, 80); beep(1568, 150); }
 // A cable plugged into or pulled out of a device that is switched off. Short,
@@ -426,6 +429,7 @@ void melodyLowBattery() {
 
 void shutdownIndication() {
   shuttingDown = true;
+  feel(haptic::Effect::Off);                 // runs on its own, along with the tones
   constexpr uint16_t notes[3] = {1568, 1175, 784};
   constexpr uint16_t spans[3] = {160, 160, 320};
   constexpr uint16_t total    = 640;
@@ -487,6 +491,9 @@ void boardInit() {
   driveOutput(b.ledRed, LOW);
   driveOutput(b.ledBlue, LOW);
   pinMode(PIN_BUTTON, INPUT_PULLDOWN);         // the button is active high
+  if (b.chargingPin != kNoPin) pinMode(b.chargingPin, INPUT_PULLUP);
+  if (b.chargedPin != kNoPin) pinMode(b.chargedPin, INPUT_PULLUP);
+  if (b.usbDetectPin != kNoPin) pinMode(b.usbDetectPin, INPUT);
 
   driveOutput(board().gnssEnable, LOW);
   driveOutput(board().gnssReset, LOW);
@@ -590,6 +597,21 @@ bool usbPresent() {
   return (NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk) != 0;
 }
 
+// The X1's charger: its two status lines are open drain, pulled to ground
+// while the state holds. -1 where the board has none.
+int8_t chargeState() {
+  const Board& b = board();
+  if (b.chargingPin == kNoPin || b.chargedPin == kNoPin) return -1;
+  if (digitalRead(b.chargedPin) == LOW) return 2;
+  if (digitalRead(b.chargingPin) == LOW) return 1;
+  return 0;
+}
+
+bool usbLine() {
+  const uint8_t p = board().usbDetectPin;
+  return p != kNoPin && digitalRead(p) == HIGH;
+}
+
 bool batteryBelowCutoff() {
   if (cfg.lowVoltMv == 0 || !batteryValid) return false;
   if (usbPresent()) return false;            // charging, do not interfere
@@ -622,6 +644,21 @@ constexpr uint32_t kBootloaderSkipMagic = 0x6D;
 void gnssStop(bool keepBackup);              // defined with the rest of GNSS
 
 bool i2cUp = false;
+
+void i2cStart() {
+  if (i2cUp) return;
+  Wire.setPins(board().i2cSda, board().i2cScl);
+  Wire.begin();
+  i2cUp = true;
+}
+
+// The motor is started as soon as it is first needed: the wake tones play
+// before the sensors are, and the vibration belongs to them.
+void hapticStart() {
+  if (haptic::present()) return;
+  i2cStart();
+  haptic::begin(board().hapticEnable);
+}
 
 void waitForButtonRelease() {
   const uint32_t start = millis();
@@ -661,7 +698,10 @@ void shutDownBoard() {
   releasePin(board().gnssPps);
 }
 
+void detachButton();
+
 void armButtonWake() {
+  detachButton();
   NRF_P0->LATCH = 0xFFFFFFFF;                // clear stale detect state
   NRF_P1->LATCH = 0xFFFFFFFF;
   nrf_gpio_cfg_sense_input(g_ADigitalPinMap[PIN_BUTTON],
@@ -703,6 +743,7 @@ void powerOffNow() {
 
 void enterSystemOff() {
   watchdogFeed();
+  haptic::end();
 
   // The session ends here: persist whatever the client changed, so an
   // ungraceful disconnect cannot lose the configuration.
@@ -776,6 +817,8 @@ bool wakeGesture() {
 
   constexpr uint16_t notes[3] = {880, 1175, 1568};
   constexpr uint16_t hold     = 510;
+
+  if (cfg.haptic) { hapticStart(); feel(haptic::Effect::On); }
 
   for (int i = 0; i < 3; ++i) {
     toneOn(notes[i], cfg.buzzerVol);
@@ -1042,10 +1085,12 @@ void gnssStart() {
   gnssDeaf       = 0;
   gnssRateMs     = -1;
 
-  // The pulse line is driven by the receiver while that has a fix and is
-  // nothing in particular otherwise, hence the pull-down.
+  // The pulse line is driven by the receiver, but weakly: measured on an X1, it
+  // reaches the full level with the pin left without a pull, and stays below
+  // the switching threshold against the internal pull-down, which is how the
+  // line looked dead up to 0.6.3. Between pulses the receiver holds it low.
   if (board().gnssPps != kNoPin && !ppsAttached) {
-    pinMode(board().gnssPps, INPUT_PULLDOWN);
+    pinMode(board().gnssPps, INPUT);
     ppsAttached = attachInterrupt(board().gnssPps, onPpsEdge, RISING) != 0;
   }
 
@@ -1713,7 +1758,7 @@ bool adslFixFresh() {
   // old positions in the slots. Sending them anyway is the lesser evil than
   // not appearing in ADS-L at all; the status field gHz says which it is.
   if (millis() - lastSubSecondFixMs > 5000) return true;
-  return millis() - lastFixMs + timing::kSentenceLatencyMs <= kAdslMaxAgeMs;
+  return millis() - lastFixMs + utcClock.latencyMs() <= kAdslMaxAgeMs;
 }
 
 // The traffic frame for the position as it is now. The same 24 bytes go out
@@ -1815,6 +1860,7 @@ void checkAutoOff() {
     judgedSampleMs = batterySampledMs;
     if (batteryBelowCutoff()) {
       if (++lowVoltageStrikes >= 3) {
+        feel(haptic::Effect::Off);
         melodyLowBattery();
         enterSystemOff();
       }
@@ -1850,7 +1896,7 @@ void checkAutoOff() {
 // ---------------------------------------------------------------------------
 //  No fix: amber, with red blinking out twice a second as a sign of life and
 //  one short gap per satellite. With a fix: green flashes on transmission.
-void updateLeds() {
+void updateMainLeds() {
   static uint32_t phaseMs       = 0;
   static uint8_t  step          = 0;
   static bool     everHadFix    = false;
@@ -1937,6 +1983,31 @@ void updateLeds() {
   digitalWrite(board().ledGreen, (txGlow || idleBeat) ? HIGH : LOW);
 }
 
+// The X1's blue LED says what Bluetooth is doing: a client waiting for the
+// button, quick blinks; a client connected, a blink once a second, half a
+// second after the green one. The others go dark while it is on, so that it
+// is never seen together with them.
+void updateBlueLed() {
+  const uint8_t pin = board().ledBlue;
+  if (pin == kNoPin) return;
+  bool on = false;
+  if (!shuttingDown) {
+    const uint32_t now = millis();
+    if (bleAuthPending())   on = (now % 250) < 50;
+    else if (bleConnected()) on = ((now + 500) % 1000) < 40;
+  }
+  if (on) {
+    digitalWrite(board().ledGreen, LOW);
+    digitalWrite(board().ledRed, LOW);
+  }
+  digitalWrite(pin, on ? HIGH : LOW);
+}
+
+void updateLeds() {
+  updateMainLeds();
+  updateBlueLed();
+}
+
 // ---------------------------------------------------------------------------
 //  Button
 // ---------------------------------------------------------------------------
@@ -1945,10 +2016,11 @@ void updateLeds() {
 //  releasing after it powers the device off. Holding on only postpones that.
 //
 //  A single press is answered once it is clear no second one follows, which
-//  delays its beep by the double tap window.
+//  delays its beep by the double tap window. 500 ms was felt as sluggish; a
+//  double tap leaves well under 300 ms between release and second press.
 constexpr uint32_t kShutdownHoldMs = 3000;
 constexpr uint32_t kShortPressMs   = 1000;
-constexpr uint32_t kDoubleTapMs    = 500;
+constexpr uint32_t kDoubleTapMs    = 300;
 
 void announceVario(bool on) {
   if (on) { beep(1000, 60); beep(1500, 60); beep(2000, 90); }
@@ -1971,8 +2043,84 @@ void setVario(bool on) {
   else    varioSound.stop();
 }
 
+// The button's edges, taken by an interrupt with the time they happened. Read
+// in the main loop instead, a press was seen late or not at all whenever the
+// loop was held up: a transmission holds it for up to 46 ms, saving the
+// settings for most of a second. And a contact that bounces turned one press
+// into two, so that a double press became three and switched the vario on
+// and off again (reported on an X1). Bounces within kDebounceMs of an edge
+// are ignored; the level is checked once more when they are over.
+constexpr uint32_t kDebounceMs = 25;
+constexpr uint8_t  kEdgeSlots  = 16;
+
+volatile uint32_t edgeMs[kEdgeSlots];
+volatile bool     edgeDown[kEdgeSlots];
+volatile uint8_t  edgeHead = 0, edgeTail = 0;
+volatile bool     stableDown = false;
+volatile uint32_t lastEdgeMs = 0;
+bool              edgesAttached = false;
+
+void pushEdge(bool down, uint32_t ms) {
+  const uint8_t next = uint8_t((edgeHead + 1) % kEdgeSlots);
+  if (next == edgeTail) return;              // full: the loop is far behind
+  edgeMs[edgeHead]   = ms;
+  edgeDown[edgeHead] = down;
+  edgeHead = next;
+}
+
+void onButtonEdge() {
+  const uint32_t ms = millis();
+  const bool down = digitalRead(PIN_BUTTON) == HIGH;
+  if (down == stableDown) return;
+  if (ms - lastEdgeMs < kDebounceMs) return;
+  stableDown = down;
+  lastEdgeMs = ms;
+  pushEdge(down, ms);
+}
+
+void attachButton() {
+  if (edgesAttached) return;
+  stableDown = digitalRead(PIN_BUTTON) == HIGH;
+  lastEdgeMs = millis();
+  edgeHead = edgeTail = 0;
+  attachInterrupt(PIN_BUTTON, onButtonEdge, CHANGE);
+  edgesAttached = true;
+}
+
+void detachButton() {
+  if (!edgesAttached) return;
+  detachInterrupt(PIN_BUTTON);
+  edgesAttached = false;
+}
+
+// The next edge, or false. A level that differs from the last edge once the
+// bounces are over, an edge lost among them, becomes one now.
+bool nextEdge(bool& down, uint32_t& ms) {
+  noInterrupts();
+  if (edgeTail == edgeHead) {
+    const uint32_t now = millis();
+    bool level = digitalRead(PIN_BUTTON) == HIGH;
+#if BENCH_KEYS
+    if (benchPressMs && now - benchPressMs < benchPressFor) level = true;
+#endif
+    if (level != stableDown && now - lastEdgeMs >= kDebounceMs) {
+      stableDown = level;
+      lastEdgeMs = now;
+      pushEdge(level, now);
+    }
+  }
+  const bool any = edgeTail != edgeHead;
+  if (any) {
+    down = edgeDown[edgeTail];
+    ms   = edgeMs[edgeTail];
+    edgeTail = uint8_t((edgeTail + 1) % kEdgeSlots);
+  }
+  interrupts();
+  return any;
+}
+
 void handleButton() {
-  static bool     previous = false;
+  static bool     isDown = false;
   static uint32_t pressedAt = 0;
   static bool     armed = false;
   static bool     released = false;
@@ -1980,77 +2128,77 @@ void handleButton() {
   static uint32_t tapReleasedAt = 0;    // a short press waiting for a second one
   static bool     secondTap = false;
 
-  const bool now = buttonPressed();
+  attachButton();
 
-  // How long the button is held only counts while somebody looks. Saving the
-  // settings or playing a melody stops this loop for seconds, and a button
-  // that is down before and after has not necessarily been held through.
-  static uint32_t lastLookMs = 0;
-  const uint32_t lookMs = millis();
-  if (lastLookMs && lookMs - lastLookMs > 200) pressedAt += lookMs - lastLookMs;
-  lastLookMs = lookMs;
-
-  // After a confirmed wake the button is still held, so ignore everything
-  // until it has been released once.
-  if (!released) {
-    if (!now) { released = true; previous = false; }
-    return;
-  }
-
-  if (now && !previous) {
-    pressedAt = millis();
-    armed = false;
-    usedForPairing = false;
-    secondTap = tapReleasedAt && millis() - tapReleasedAt < kDoubleTapMs;
-    tapReleasedAt = 0;
-
-    // The press squeezes the case, and the barometer sees that as a jump.
-    varioSensors.holdBaro();
-
-    if (bleAuthPending()) {
-      // A client waiting for confirmation is answered on the press itself,
-      // not on the release: the click says at once that the button was hit,
-      // and the melody follows as soon as the client has its answer. The
-      // whole point of the confirmation is that it happens here rather than
-      // over the air, so while one is waiting the press means this and
-      // nothing else.
-      usedForPairing = true;
-      secondTap = false;
-      beep(2200, 25);
-      if (bleAuthConfirm()) melodyPaired();
-      else                  melodyRefuse();
+  bool down; uint32_t at;
+  while (nextEdge(down, at)) {
+    // After a confirmed wake the button is still held, so ignore everything
+    // until it has been released once.
+    if (!released) {
+      if (!down) released = true;
+      isDown = down;
+      continue;
     }
+
+    if (down && !isDown) {
+      pressedAt = at;
+      armed = false;
+      usedForPairing = false;
+      secondTap = tapReleasedAt && at - tapReleasedAt < kDoubleTapMs;
+      tapReleasedAt = 0;
+
+      // The press squeezes the case, and the barometer sees that as a jump.
+      varioSensors.holdBaro();
+
+      if (bleAuthPending()) {
+        // A client waiting for confirmation is answered on the press itself,
+        // not on the release: the click says at once that the button was hit,
+        // and the melody follows as soon as the client has its answer. The
+        // whole point of the confirmation is that it happens here rather than
+        // over the air, so while one is waiting the press means this and
+        // nothing else.
+        usedForPairing = true;
+        secondTap = false;
+        beep(2200, 25);
+        if (bleAuthConfirm()) { feel(haptic::Effect::Confirm); melodyPaired(); }
+        else                  melodyRefuse();
+      }
+    }
+
+    if (!down && isDown) {
+      if (armed) {
+        enterSystemOff();
+      } else if (!usedForPairing && at - pressedAt < kShortPressMs) {
+        if (secondTap) {
+          setVario(!cfg.vario);
+          feel(haptic::Effect::Confirm);
+          announceVario(cfg.vario);
+        } else {
+          tapReleasedAt = at | 1;   // never 0, which means none waiting
+        }
+      }
+      secondTap = false;
+    }
+    isDown = down;
   }
+
+  if (!released) return;
 
   // A press that let a client in does nothing else, however long it is held.
   // Letting it in takes a second or more, and holding the button until the
   // melody confirms it is the natural thing to do: that switched the beacon
   // off as soon as the button was let go.
-  if (now && !armed && !usedForPairing && millis() - pressedAt >= kShutdownHoldMs) {
+  if (isDown && !armed && !usedForPairing && millis() - pressedAt >= kShutdownHoldMs) {
     armed = true;
     shutdownIndication();
   }
 
-  if (!now && previous) {
-    if (armed) {
-      enterSystemOff();
-    } else if (!usedForPairing && millis() - pressedAt < kShortPressMs) {
-      if (secondTap) {
-        setVario(!cfg.vario);
-        announceVario(cfg.vario);
-      } else {
-        tapReleasedAt = millis() | 1;   // never 0, which means none waiting
-      }
-    }
-    secondTap = false;
-  }
-
-  if (!now && tapReleasedAt && millis() - tapReleasedAt >= kDoubleTapMs) {
+  if (!isDown && tapReleasedAt && millis() - tapReleasedAt >= kDoubleTapMs) {
     tapReleasedAt = 0;
+    feel(haptic::Effect::Confirm);
     beep(1500, 80);
     bleSendStatus();
   }
-  previous = now;
 }
 
 // ADS-L uses its own category list, so map it onto the one the NMEA output
@@ -2524,6 +2672,9 @@ void fillStatus(LiveStatus& st) {
   st.reportLagMs = utcClock.reportLagMs();
   st.board      = board().name;
   st.baro       = varioSensors.hasBaro();
+  st.haptic      = haptic::present();
+  st.chargeState = chargeState();
+  st.usbLine     = usbLine();
   st.imu        = varioSensors.hasImu();
   st.mag        = varioSensors.hasMag();
   st.flashBytes = boardFlashBytes();
@@ -2580,6 +2731,12 @@ void printBanner() {
   Serial.printf("Motion   : %s, auto-off %s, cutoff %u mV\r\n",
                 motionOk ? "ok" : "NOT FOUND (motion auto-off disabled)",
                 (cfg.autoOffMin && motionOk) ? "on" : "off", cfg.lowVoltMv);
+  {
+    int32_t e[4];
+    bleServiceErrors(e);
+    Serial.printf("BLE setup: nmea %ld, config %ld, tx %ld, rx %ld\r\n", (long)e[0], (long)e[1],
+                  (long)e[2], (long)e[3]);
+  }
   Serial.printf("Transmit : fanet %d, flarm %d, adsl %d, ldr %d, lbt %d, power %d dBm\r\n",
                 cfg.fanetOn, cfg.flarmOn, cfg.adslOn, cfg.adslLdrOn, cfg.lbt, cfg.txPower);
   Serial.printf("Reset    : reason %08lX, stage %02X\r\n", (unsigned long)readResetReason(),
@@ -2724,6 +2881,55 @@ void injectTestFrames() {
   debugLine("test frames: fanet 110001, flarm DD0002 DD0003, ads-l 3F0004, weather BD080B");
 }
 
+#if BENCH_KEYS
+// Looks for a pulse-per-second line: every pin configured as an input gets
+// its input buffer connected for three seconds, is sampled every millisecond,
+// and is put back as it was. Outputs and the pins of peripherals are left
+// alone. Prints the pins that changed, with how often and when they rose.
+void scanForPulses() {
+  NRF_GPIO_Type* ports[2] = {NRF_P0, NRF_P1};
+  uint32_t saved[2][32];
+  for (int p = 0; p < 2; ++p)
+    for (int i = 0; i < 32; ++i) {
+      saved[p][i] = ports[p]->PIN_CNF[i];
+      const bool input = (saved[p][i] & GPIO_PIN_CNF_DIR_Msk) == 0;
+      if (input) ports[p]->PIN_CNF[i] = saved[p][i] & ~GPIO_PIN_CNF_INPUT_Msk;
+    }
+  delay(2);
+  uint16_t changes[64] = {};
+  uint32_t rises[64][4] = {};
+  uint32_t last[2] = {ports[0]->IN, ports[1]->IN};
+  const uint32_t start = millis();
+  while (millis() - start < 3000) {
+    watchdogFeed();
+    for (int p = 0; p < 2; ++p) {
+      const uint32_t now = ports[p]->IN;
+      uint32_t diff = now ^ last[p];
+      while (diff) {
+        const int i = __builtin_ctz(diff);
+        diff &= diff - 1;
+        const int k = p * 32 + i;
+        if (changes[k] < 65535) ++changes[k];
+        if ((now >> i) & 1) {
+          for (int r = 0; r < 4; ++r) if (!rises[k][r]) { rises[k][r] = millis() - start; break; }
+        }
+      }
+      last[p] = now;
+    }
+    delayMicroseconds(1000);
+  }
+  for (int p = 0; p < 2; ++p)
+    for (int i = 0; i < 32; ++i) ports[p]->PIN_CNF[i] = saved[p][i];
+  for (int k = 0; k < 64; ++k) {
+    if (!changes[k]) continue;
+    Serial.printf("pin P%d.%02d: %u changes, rising at %lu %lu %lu %lu ms\r\n", k / 32, k % 32,
+                  unsigned(changes[k]), (unsigned long)rises[k][0], (unsigned long)rises[k][1],
+                  (unsigned long)rises[k][2], (unsigned long)rises[k][3]);
+  }
+  Serial.printf("pin scan done\r\n");
+}
+#endif
+
 // Single keys from the terminal, for testing on the bench.
 void debugCommands() {
   while (Serial.available() > 0) {
@@ -2746,13 +2952,66 @@ void debugCommands() {
       case 'g':
         showGsv = !showGsv;
         break;
+      case 'S':
+        scanForPulses();
+        break;
+      case 'b': {
+        int32_t e[4];
+        bleServiceErrors(e);
+        debugLine("ble setup: nmea %ld, config %ld, tx %ld, rx %ld; connected %d, open %d",
+                  (long)e[0], (long)e[1], (long)e[2], (long)e[3], int(bleConnected()), int(bleLinkOpen()));
+        debugLine("charger: charging line %d, charged line %d, usb line %d, vbus %d; haptic %d",
+                  board().chargingPin != kNoPin ? digitalRead(board().chargingPin) : -1,
+                  board().chargedPin != kNoPin ? digitalRead(board().chargedPin) : -1,
+                  board().usbDetectPin != kNoPin ? digitalRead(board().usbDetectPin) : -1,
+                  int(usbPresent()), int(haptic::present()));
+        break;
+      }
+      case 'u': {
+        // What P0.04 carries: its voltage, without pull, 200 times over two
+        // seconds. A divider shows a steady fraction of the supply, a pulse
+        // line low with highs, an open pin whatever it floats to.
+        detachInterrupt(board().gnssPps);
+        pinMode(board().gnssPps, INPUT);
+        analogReadResolution(12);
+        analogReference(AR_INTERNAL_3_0);
+        int lo = 4096, hi = -1; long sum = 0;
+        for (int i = 0; i < 200; ++i) {
+          const int v = analogRead(PIN_A1);
+          lo = v < lo ? v : lo; hi = v > hi ? v : hi; sum += v;
+          watchdogFeed();
+          delay(10);
+        }
+        debugLine("P0.04 analog: min %d max %d mean %ld of 4095, at 3.0 V full scale",
+                  lo, hi, sum / 200);
+        pinMode(board().gnssPps, INPUT);
+        attachInterrupt(board().gnssPps, onPpsEdge, RISING);
+        break;
+      }
+      case 'y':
+        // The pulse whatever the fix, to see whether the line is wired at all.
+        gnssSend("$PAIR752,4,200");
+        debugLine("asked for a pulse whatever the fix");
+        break;
+      case 'i': {
+        // Raw interrupt flags over two seconds of receiving, without clearing
+        // them: what the chip detects, preamble, sync word, a whole frame.
+        uint32_t seen = 0;
+        const uint32_t start = millis();
+        while (millis() - start < 2000) { seen |= radio.irqFlagsNow(); watchdogFeed(); delay(2); }
+        debugLine("irq flags while %s: polled %08lX, at the line %08lX", cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  (unsigned long)seen, (unsigned long)radio.takeIrqSeen());
+        break;
+      }
       case 'v':
         // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
         cfg.rxOn    = true;
         cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
-        debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed",
+        debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed, "
+                  "%lu frames, last length %u",
                   cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
-                  (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures());
+                  (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures(),
+                  (unsigned long)radio.rxDoneCount(), unsigned(radio.lastReportedLength()));
         break;
       case 'R':
         cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved
@@ -2787,6 +3046,30 @@ void debugCommands() {
       case 'c':
         gnssSend("$PAIR066,1,0,0,0,0,0");
         debugLine("receiver set to GPS alone");
+        break;
+      case 'J':
+        // The receiver's own jamming detection: $PAIRSPF,1 good, 2 and 3
+        // jamming detected.
+        gnssSend("$PAIR391,1");
+        debugLine("receiver: jamming detection on");
+        break;
+      case 'K':
+        // Full cold start: the receiver forgets time, position, orbits and
+        // what it has stored of them, and searches the whole sky again.
+        gnssSend("$PAIR007");
+        debugLine("receiver: full cold start");
+        break;
+      case 'G':
+        // The receiver without any supply for five seconds, its backup
+        // domain included, and started again from scratch.
+        debugLine("receiver: main and backup supply off for 5 s");
+        digitalWrite(board().gnssEnable, LOW);
+        if (board().gnssBackup != kNoPin) digitalWrite(board().gnssBackup, LOW);
+        for (int i = 0; i < 50; ++i) { watchdogFeed(); delay(100); }
+        if (board().gnssBackup != kNoPin) digitalWrite(board().gnssBackup, HIGH);
+        delay(50);
+        gnssStart();
+        debugLine("receiver started again");
         break;
       case 'd':
         // Switched on and left alone for a second and a half.
@@ -2831,6 +3114,7 @@ void setup() {
   stageBegin();
   boardDetect();
   boardInit();
+  utcClock.setLatencyMs(board().gnssLatencyMs);
   watchdogStart();
 
   enterStage(Stage::Config);
@@ -2884,11 +3168,10 @@ void setup() {
   enterStage(Stage::Sensors);
   bool accelOk = false;
   if (!skipping(Stage::Sensors)) {
-    Wire.setPins(board().i2cSda, board().i2cScl);
-    Wire.begin();
-    i2cUp = true;
+    i2cStart();
     if (board().id == BoardId::T1000E) accelOk = accel.begin();
     varioSensors.begin();
+    hapticStart();
   }
   varioSound.begin();
   // Already on at power-up: the trial says so, as switching it on would.
@@ -2917,6 +3200,7 @@ void setup() {
 
   if (!wakeConfirmed) {
     digitalWrite(board().ledGreen, HIGH);
+    feel(haptic::Effect::On);
     melodyOn();
   }
   digitalWrite(board().ledGreen, LOW);

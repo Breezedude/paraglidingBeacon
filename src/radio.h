@@ -91,6 +91,12 @@ class Radio {
   uint32_t busyCount()    const { return busy_; }      // channel found in use
   uint32_t rxStartFailures() const { return rxStartFailures_; }
   uint32_t rxHops() const { return rxHops_; }   // changes of receive channel
+  // What the chip reported for the last frames, for the bench.
+  uint32_t rxDoneCount() const { return rxDone_; }
+  uint16_t lastReportedLength() const { return lastLen_; }
+  // Interrupt flags seen while receiving since the last call, OR-ed together.
+  uint32_t takeIrqSeen() { const uint32_t f = irqSeen_; irqSeen_ = 0; return f; }
+  uint32_t irqFlagsNow() { return ready_ ? chip_->irqFlags() : 0; }
   // Percent of the FLARM and ADS-L frames that found the channel in use
   // lately, see airtime::Load. 0 without listening before talk.
   uint8_t  loadPercent()  const { return lbt_ ? load_.percent() : 0; }
@@ -145,6 +151,9 @@ class Radio {
   uint32_t busy_       = 0;
   uint32_t rxStartFailures_ = 0;
   uint32_t rxHops_     = 0;
+  uint32_t rxDone_     = 0;
+  uint16_t lastLen_    = 0;
+  uint32_t irqSeen_    = 0;
   int16_t  startReceiveFresh();
   uint32_t setupUs_    = 0;
   uint32_t listenUs_   = 0;
