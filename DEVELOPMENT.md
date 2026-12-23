@@ -113,7 +113,16 @@ src/
   flight_state.*    walking or flying
   rx_cache.*        stations heard in the last few minutes
   battery.*         state of charge from the cell voltage
-  main.cpp          scheduling, LED and buzzer, power management, auto-off
+  main.cpp          setup() and loop(), transmit scheduling, auto-off, status
+  app.h             what the files of the application share: one namespace,
+                    and the declarations that cross from one file to another
+  startup.cpp       where a start got stuck, and the timer that restarts it
+  power.cpp         pins, watchdog, battery, switching on and off, charging
+  ui.cpp            LEDs, melodies, the button
+  gnss_control.cpp  the GNSS receiver: start-up, supervision, its sentences
+  traffic.cpp       receiving other aircraft and passing them on
+  debug.cpp         diagnostic lines on the USB port
+  bench.cpp         the bench keys, only in the t1000e-bench build
   config.*          configuration, JSON, persistence
   ble_link.*        BLE services, configuration protocol, who may configure
   byte_ring.h       queue behind the BLE link
@@ -128,7 +137,7 @@ src/
   vario_tones.*     climb rate to tone, from UltraBeep (MPL-2.0)
   vario_sensors.*   finds the sensors, runs the fusion, falls back
   vario_sound.*     plays the tones without holding up the loop
-  buzzer.*          PWM tone and blocking beeps
+  buzzer.*          PWM tone, melodies played from the loop, blocking beeps
   proto/sensor_nmea.*  $LK8EX1 and $PCPROBE
 lib/bmm350/         Bosch BMM350 SensorAPI (BSD-3-Clause)
 boards/t1000e.json  board definition: SoftDevice version, linker script, variant
@@ -1397,7 +1406,7 @@ it too: those whose position came in within the last 20 s. Host tests are in
 `test/test_rxcache`.
 
 It is handed over when a client opens its session with `hello`, a few entries
-per pass as the queue empties (`continueReplay()` in `main.cpp`), because the
+per pass as the queue empties (`continueReplay()` in `traffic.cpp`), because the
 whole cache is larger than the queue. Each replayed report carries an `age` in
 seconds, so nothing minutes old is shown as if it had just come in; live
 reports omit the field.
@@ -1535,7 +1544,7 @@ gets for them can be checked without a second transmitter
 exercise the radio's receiver.
 
 **A start that hangs.** Each part of the start leaves its name in a register
-(`enterStage()` in `main.cpp`), and a timer restarts the device when the
+(`enterStage()` in `startup.cpp`), and a timer restarts the device when the
 sensors, the radio or another part takes longer than twenty seconds. The
 watchdog would do that too, but the register does not survive its reset. The
 next start flickers red for a few seconds and says where the last one stopped,
