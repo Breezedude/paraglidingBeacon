@@ -35,7 +35,8 @@
 //  Replies:
 //    {"r":"hello","v":1,"fw":"...","mtu":244,"mot":true,"radio":true,
 //     "board":"T1000-E","flash":8388608,"addr":12389208,"caps":[...]}
-//      caps: fanet flarm adsl ldr idreset anyaddr rx vario, and pps baro imu mag when found
+//      caps: fanet flarm adsl ldr autorx idreset anyaddr rx vario, and pps baro haptic imu
+//      mag when found
 //    {"r":"cfg","cfg":{...}}
 //    {"r":"ok","cmd":"<cmd>"}          for set: "refused":true and a cfg after it
 //                                     when an address was not allowed
@@ -95,7 +96,6 @@ struct LiveStatus {
   bool     baro, imu, mag;  // sensors found
   bool     haptic;          // a vibration motor was found
   int8_t   chargeState;     // -1 unknown, 0 not charging, 1 charging, 2 charged
-  bool     usbLine;         // the board's own USB detection, where it has one
   uint32_t flashBytes;      // external flash, 0 if it did not answer
 };
 

@@ -142,6 +142,24 @@ void test_landing_stops_the_listening() {
   TEST_ASSERT_FALSE(l.known());
 }
 
+// After a long rest the table is empty because nobody was listened to, not
+// because nobody is there.
+void test_a_long_rest_forgets_what_was_known() {
+  Listener l;
+  uint32_t now = 1000;
+  fly(l, now, 60000, 4, 5000);
+  TEST_ASSERT_TRUE(l.known());
+  // a short rest: the table still holds them
+  for (uint32_t end = now + 30000; now != end; now += 100) l.tick(now, false, 0);
+  l.tick(now, true, 0);
+  TEST_ASSERT_TRUE(l.known());
+  for (uint32_t end = now + Table::kTimeoutMs + 1000; now != end; now += 100) l.tick(now, false, 0);
+  l.tick(now, true, 0);
+  TEST_ASSERT_FALSE(l.known());
+  fly(l, now, 15000, 0, 5000);
+  TEST_ASSERT_TRUE(l.known());           // listened once: nobody is a count again
+}
+
 void test_interval_and_coding_rate_follow_the_count() {
   TEST_ASSERT_EQUAL_UINT8(1, stretch(9, 6));
   TEST_ASSERT_EQUAL_UINT8(2, stretch(10, 6));
@@ -171,6 +189,7 @@ int main() {
   RUN_TEST(test_comes_down_slowly_when_the_crowd_is_gone);
   RUN_TEST(test_a_busy_channel_alone_makes_it_watch_not_more);
   RUN_TEST(test_landing_stops_the_listening);
+  RUN_TEST(test_a_long_rest_forgets_what_was_known);
   RUN_TEST(test_interval_and_coding_rate_follow_the_count);
   return UNITY_END();
 }

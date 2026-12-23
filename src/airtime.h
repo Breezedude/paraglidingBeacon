@@ -91,9 +91,18 @@ class Budget {
 // often somebody else was on the air at that moment. That costs nothing and
 // needs no receiver running in between. A running average over the last
 // attempts: 48 of them, some 16 s of flight at three slotted frames a second.
+//
+// It says something only while attempts keep coming. With the slotted
+// protocols switched off in a busy place the last figure stood for good, and
+// went on stretching the FANET interval; after a minute without an attempt
+// it counts for nothing, and the next attempts start a new average.
 class Load {
  public:
-  void sample(bool busy) {
+  static constexpr uint32_t kStaleMs = 60000;
+
+  void sample(bool busy, uint32_t nowMs) {
+    if (count_ && uint32_t(nowMs - lastMs_) >= kStaleMs) { count_ = 0; mean_ = 0.0f; }
+    lastMs_ = nowMs;
     const float x = busy ? 100.0f : 0.0f;
     if (count_ < kWarmUp) {                 // a plain mean until there is enough
       mean_ = (mean_ * count_ + x) / float(count_ + 1);
@@ -103,14 +112,18 @@ class Load {
     }
   }
   // Percent of the attempts that found the channel in use; 0 until enough
-  // attempts are in to say.
-  uint8_t percent() const { return count_ < kWarmUp ? 0 : uint8_t(mean_ + 0.5f); }
+  // attempts are in to say, and when the last one is too long ago.
+  uint8_t percent(uint32_t nowMs) const {
+    if (count_ < kWarmUp || uint32_t(nowMs - lastMs_) >= kStaleMs) return 0;
+    return uint8_t(mean_ + 0.5f);
+  }
 
  private:
   static constexpr uint8_t  kWarmUp = 16;
   static constexpr uint16_t kSpan   = 48;
-  float   mean_  = 0.0f;
-  uint8_t count_ = 0;
+  float    mean_   = 0.0f;
+  uint32_t lastMs_ = 0;
+  uint8_t  count_  = 0;
 };
 
 // FANET asks for its position interval to grow with the number of neighbours:

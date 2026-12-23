@@ -385,7 +385,7 @@ void decodeV6(const uint8_t payload[kPayloadBytes], const Reference& ref,
   const double quarters =
       std::sqrt(double(east) * east + double(north) * north) * (1 << shift);
   out.groundSpeed = float(quarters / 4.0);
-  out.climbRate   = float(double(climbRaw << shift) / 10.0);
+  out.climbRate   = float(double(climbRaw * (1 << shift)) / 10.0);
   out.altitude    = float(alt);
   out.hasVelocity = true;
 

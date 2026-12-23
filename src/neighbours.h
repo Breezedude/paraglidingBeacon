@@ -83,10 +83,16 @@ class Listener {
   // slotted protocols find it, which can call for a closer look by itself.
   void tick(uint32_t nowMs, bool active, uint8_t loadPercent) {
     if (!active) {
+      if (level_ != Level::Off) offSinceMs_ = nowMs;
       level_ = Level::Off;
       return;
     }
-    if (level_ == Level::Off) enter(Level::Sniff, nowMs);
+    if (level_ == Level::Off) {
+      // Off for longer than the table remembers: what was known is gone, and
+      // an empty table must not pass for a count of nobody.
+      if (uint32_t(nowMs - offSinceMs_) >= Table::kTimeoutMs) known_ = false;
+      enter(Level::Sniff, nowMs);
+    }
     if (loadPercent >= kLoadForWatch && level_ == Level::Sniff) enter(Level::Watch, nowMs);
 
     if (level_ == Level::Full) {
@@ -160,6 +166,7 @@ class Listener {
   Level    level_       = Level::Off;
   uint32_t cycleMs_     = 0;
   uint32_t lastCrowdMs_ = 0;
+  uint32_t offSinceMs_  = 0;
   uint32_t window_[kWindowCap] = {};
   uint8_t  inWindow_    = 0;
   uint8_t  quiet_       = 0;

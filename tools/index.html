@@ -502,7 +502,7 @@
         <div class=ctl><input id=autoOffMin class=w-num type=number min=0 max=120 step=1><em>min</em></div>
       </div>
       <div class=row>
-        <div class=lb><b data-i18n=cutoff></b></div>
+        <div class=lb><b data-i18n=cutoff></b><small data-i18n=zeroOff></small></div>
         <div class=ctl><input id=lowVoltV class=w-num type=number min=2.8 max=4.2 step=.05><em>V</em></div>
       </div>
       <div class=row>
@@ -981,6 +981,8 @@ function setConnected(on, name){
     chunk = CHUNK_MIN;
     keyTried = pairAsked = false;
     lastStatus = null;
+    // What the last beacon held says nothing about the next one.
+    cfgNow = {};
     $('dbgAir').checked = false;
     skipSeen = null; skipAt = 0;
     $('airNote').hidden = true;
@@ -1309,8 +1311,15 @@ function addReception(m){
   entry.at = Math.max(at, prev.at || 0);
 
   rxSeen.set(key, entry);
-  renderReceptions();
+  // The list is only drawn while it is open; its count shows either way.
+  if ($('rxBox').open) renderReceptions(); else renderRxCount();
 }
+
+function renderRxCount(){
+  $('rxTally').textContent = Math.min(rxSeen.size, 25) || '–';
+  renderRxTally();
+}
+$('rxBox').addEventListener('toggle', () => { if ($('rxBox').open) renderReceptions(); });
 
 function describeReception(v){
   if (v.weather){
@@ -1391,16 +1400,20 @@ const unhex = s => { const n = parseInt(String(s).trim().replace(/^0x/i, ''), 16
 
 let filling = false;
 
+// A field somebody is typing in is left alone when settings come in, from
+// another client's change for one: the text would change under the cursor.
+const typing = el => document.activeElement === el && (el.type === 'text' || el.type === 'number');
+
 function fillForm(c){
   filling = true;
   cfgNow = Object.assign({}, cfgNow, c);
 
   for (const k of PLAIN){
-    const el = $(k); if (!el || c[k] === undefined) continue;
+    const el = $(k); if (!el || c[k] === undefined || typing(el)) continue;
     if (el.type === 'checkbox') el.checked = !!c[k]; else el.value = c[k];
   }
   for (const [k, d] of Object.entries(HEXF))
-    if (c[k] !== undefined && $(k)) $(k).value = hex(c[k], d);
+    if (c[k] !== undefined && $(k) && !typing($(k))) $(k).value = hex(c[k], d);
   syncAddressMode();
   if (c.adslTable !== undefined) $('adslTable').value = c.adslTable;
   // An address type this page does not offer, from older firmware: shown as
@@ -1412,12 +1425,13 @@ function fillForm(c){
     $('adslTable').value = c.adslTable;
   }
 
-  if (c.trackMs    !== undefined) $('trackS').value     = String(c.trackMs / 1000);
-  if (c.nameMs     !== undefined) $('nameS').value      = Math.round(c.nameMs / 1000);
-  if (c.txPower    !== undefined) $('txPower').value    = c.txPower;
-  if (c.buzzer     !== undefined) $('buzzer').value     = c.buzzer;
-  if (c.lowVoltMv  !== undefined) $('lowVoltV').value   = (c.lowVoltMv / 1000).toFixed(2);
-  if (c.autoOffMin !== undefined) $('autoOffMin').value = c.autoOffMin;
+  const num = (id, v) => { if (v !== undefined && !typing($(id))) $(id).value = v; };
+  num('trackS',     c.trackMs    === undefined ? undefined : String(c.trackMs / 1000));
+  num('nameS',      c.nameMs     === undefined ? undefined : Math.round(c.nameMs / 1000));
+  num('txPower',    c.txPower);
+  num('buzzer',     c.buzzer);
+  num('lowVoltV',   c.lowVoltMv  === undefined ? undefined : (c.lowVoltMv / 1000).toFixed(2));
+  num('autoOffMin', c.autoOffMin);
   if (c.fProto     !== undefined){
     const r = document.querySelector('#fProtoSeg input[value="' + c.fProto + '"]');
     if (r) r.checked = true;
@@ -1494,29 +1508,42 @@ function syncAddressMode(){
   else if (flarm) flarm.textContent = 'FLARM';
 }
 
+// The settings whose fields cannot be sent as they stand, marked in the form.
+// The addresses are judged together, the numbers each by its range; a cut-off
+// voltage of 0 means none, which the firmware knows as well.
+const RANGED = { trackMs: 'trackS', nameMs: 'nameS', lowVoltMv: 'lowVoltV', autoOffMin: 'autoOffMin' };
+const ADDRESS_KEYS = [...Object.keys(HEXF), 'adslTable'];
+
 let validMsg = '';
-function valid(){
-  let ok = true;
+function badKeys(){
+  const bad = new Set();
+  let hexOk = true;
   validMsg = '';
   for (const [k, d] of Object.entries(HEXF)){
     const el = $(k); if (!el) continue;
-    const bad = !new RegExp('^0x[0-9a-fA-F]{1,' + d + '}$').test(el.value.trim());
-    el.classList.toggle('bad', bad);
-    if (bad) ok = false;
+    const wrong = !new RegExp('^0x[0-9a-fA-F]{1,' + d + '}$').test(el.value.trim());
+    el.classList.toggle('bad', wrong);
+    if (wrong) hexOk = false;
   }
-  if (ok){
-    validMsg = addressError();
-    if (validMsg) ok = false;
-  }
-  for (const k of ['trackS','nameS','lowVoltV','autoOffMin']){
-    const el = $(k);
+  if (hexOk) validMsg = addressError();
+  if (!hexOk || validMsg) for (const k of ADDRESS_KEYS) bad.add(k);
+  for (const [k, id] of Object.entries(RANGED)){
+    const el = $(id);
     const n = Number(el.value);
-    const bad = el.value === '' || isNaN(n) || n < Number(el.min) || n > Number(el.max);
-    el.classList.toggle('bad', bad);
-    if (bad) ok = false;
+    const wrong = el.value === '' || isNaN(n) ||
+                  !((id === 'lowVoltV' && n === 0) || (n >= Number(el.min) && n <= Number(el.max)));
+    el.classList.toggle('bad', wrong);
+    if (wrong) bad.add(k);
   }
-  return ok;
+  return bad;
 }
+const valid = () => badKeys().size === 0;
+
+// A setting as this form shows it: seconds and hundredths of a volt. What the
+// device holds is compared in that form, so that a value the form cannot show
+// exactly is not sent back rounded just because another field changed.
+const asShown = (k, v) => k === 'nameMs'    ? Math.round(v / 1000) * 1000
+                        : k === 'lowVoltMv' ? Math.round(v / 10) * 10 : v;
 
 function collect(){
   const c = {};
@@ -1547,10 +1574,21 @@ function push(immediate){
   if (filling || !rxChar) return;
   clearTimeout(pushTimer);
   pushTimer = setTimeout(() => {
-    if (!valid()){ toast(validMsg || t('checkInput'), validMsg ? 5000 : undefined); return; }
+    // Only what was changed here goes out, and only settings the device has
+    // reported: the whole form each time put back what another client had
+    // changed meanwhile, and one field out of range held up all the others.
+    const bad = badKeys();
     const c = collect();
-    cfgNow = Object.assign({}, cfgNow, c);
-    send({ cmd: 'set', cfg: c });
+    const delta = {};
+    let blocked = false;
+    for (const [k, v] of Object.entries(c)){
+      if (!(k in cfgNow) || asShown(k, cfgNow[k]) === v) continue;
+      if (bad.has(k)) blocked = true; else delta[k] = v;
+    }
+    if (blocked) toast(validMsg || t('checkInput'), validMsg ? 5000 : undefined);
+    if (!Object.keys(delta).length) return;
+    cfgNow = Object.assign({}, cfgNow, delta);
+    send({ cmd: 'set', cfg: delta });
   }, immediate ? 0 : 600);
 }
 

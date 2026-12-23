@@ -40,8 +40,12 @@ void Budget::refill(uint32_t nowMs) {
 }
 
 void Budget::setRule(const Rule& rule, uint32_t nowMs) {
-  refill(nowMs);
+  // What has passed is refilled at the old rule. A bucket that has not been
+  // used yet starts full at the new one: filled first, it started with the
+  // capacity of the rule it was constructed with, 3 s where 9 s were meant.
+  if (started_) refill(nowMs);
   rule_ = rule;
+  refill(nowMs);
   if (levelUs_ > int64_t(rule_.capacityUs)) levelUs_ = rule_.capacityUs;
 }
 

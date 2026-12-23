@@ -247,9 +247,10 @@ uint32_t checkPI(const uint8_t* frame, std::size_t bytes) {
 
 // ---------------------------------------------------------------------------
 int correctFrame(uint8_t* frame, std::size_t bytes) {
-  if (polyCheckPI(frame, bytes) == 0) return 0;
+  const uint32_t residual = polyCheckPI(frame, bytes);
+  if (residual == 0) return 0;
   for (unsigned bit = 0; bit < bytes * 8; ++bit) {
-    if (polyCheckPI(frame, bytes) == crcSyndrome(bit)) {
+    if (residual == crcSyndrome(bit)) {
       frame[bit >> 3] ^= uint8_t(1u << (7u - (bit & 7u)));
       return 1;
     }

@@ -214,6 +214,41 @@ constexpr bool adslRxUpper(uint32_t msIntoSecond) {
   return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
 }
 
+// Where the interval of a frame that goes out every few seconds is counted
+// from: the start of the second it went out in, not the moment itself. Counted
+// from the moment, the frame became due again at that same millisecond of a
+// later second, when the moment picked for that second had either passed, and
+// it left at once, or not, and it left later. It could only move back, so the
+// frames of all beacons gathered at the end of the window (issue 16: 107 of
+// 129 FANET frames at or after the end of the window).
+inline uint32_t intervalStart(const SecondClock& clock, uint32_t sentMs) {
+  return clock.secondStart(sentMs);
+}
+
+// The second a FLARM frame is keyed with, from the receiver's last report:
+// the second that report states, and when it came in relative to the start of
+// the second that is on now (negative: before it).
+//
+// The first slot lies in the middle of the second, by when a report of that
+// second has come in; without one the time is not known, and no frame is
+// better than one keyed wrong, which nobody can read. The second slot runs
+// past the end of its second and is due early in the next: its frame is keyed
+// with the second the slot began in, which is the last report's until the
+// first report of the new second is in, and the one before it afterwards.
+// False when the report is too old to say.
+inline bool flarmKeySecond(uint32_t reportSecond, int32_t reportSinceStartMs, bool upperSlot,
+                           uint32_t& keySecond) {
+  if (reportSinceStartMs >= 0) {
+    keySecond = upperSlot ? reportSecond - 1 : reportSecond;
+    return true;
+  }
+  if (upperSlot && reportSinceStartMs >= -1000) {
+    keySecond = reportSecond;
+    return true;
+  }
+  return false;
+}
+
 // Decides, once per UTC second, when a transmission is due.
 class SlotTimer {
  public:

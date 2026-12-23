@@ -139,8 +139,10 @@ void Radio::setTxPower(int8_t txPower) {
   mode_  = Mode::None;               // force a reconfiguration
 }
 
-// Resets and calibrates the chip and leaves it configured for FANET. This is
-// the slow part, a third of a second, and happens once rather than per frame.
+// Resets and calibrates the chip. This is the slow part, a third of a second,
+// and happens once rather than per frame. The modem counts as not set up
+// afterwards: the chip is in LoRa at coding rate 4/5, which need not be the
+// rate in force, so the first frame sends its settings.
 bool Radio::initChip() {
   chipUp_ = false;
   mode_   = Mode::None;
@@ -152,9 +154,9 @@ bool Radio::initChip() {
   status_ = chip_->begin(kFanet, power_, kTcxoVoltage);
   if (status_ != RADIOLIB_ERR_NONE) return false;
 
-  chipUp_    = true;
-  mode_      = Mode::Fanet;
-  frequency_ = kFanetFrequency;
+  chipUp_   = true;
+  rxErrors_ = 0;
+  txErrors_ = 0;
   return true;
 }
 
@@ -192,14 +194,24 @@ bool Radio::apply(Mode mode, float frequencyMhz) {
 
 bool Radio::select(Mode mode, float frequencyMhz) {
   if (RADIO_REINIT_EACH_FRAME && mode != mode_) chipUp_ = false;
-  if (!chipUp_ && !initChip()) return false;
+  // A chip that does not start is not asked again for every frame, a third
+  // of a second each time: it counts as not ready, and whoever owns the radio
+  // tries begin() again at its own pace.
+  if (!chipUp_ && !initChip()) {
+    ready_ = false;
+    return false;
+  }
 
   if (mode == mode_ && frequencyMhz == frequency_) return true;
 
   if (!apply(mode, frequencyMhz)) {
     // The chip refused something. Rather than give up on the frame, start it
     // from scratch once; if that does not help either, the caller is told.
-    if (!initChip() || !apply(mode, frequencyMhz)) {
+    if (!initChip()) {
+      ready_ = false;
+      return false;
+    }
+    if (!apply(mode, frequencyMhz)) {
       mode_ = Mode::None;
       return false;
     }
@@ -228,7 +240,23 @@ int16_t Radio::startReceiveFresh() {
   chip_->standby();
   const int16_t s = chip_->startReceive();
   if (s != RADIOLIB_ERR_NONE) ++rxStartFailures_;
+  noteChip(s == RADIOLIB_ERR_NONE, rxErrors_);
   return s;
+}
+
+// A chip that fails once is asked again; one that keeps failing is started
+// from scratch by the next select(). Without this a chip that stopped
+// answering after the start stayed "ready": with listening before talk every
+// frame was held back as if the channel were busy, without it every frame
+// failed, until the device was switched off and on.
+void Radio::noteChip(bool ok, uint8_t& errors) {
+  if (ok) {
+    errors = 0;
+  } else if (++errors >= kChipErrorLimit) {
+    errors  = 0;
+    chipUp_ = false;
+    receiving_ = false;
+  }
 }
 
 // Listens on the frequency the modem is set to. Measured, this takes 10 ms
@@ -237,8 +265,10 @@ int16_t Radio::startReceiveFresh() {
 // The radio is back in standby afterwards.
 bool Radio::channelClear() {
   receiving_ = false;
-  // A radio that cannot listen cannot say the channel is free.
-  if (startReceiveFresh() != RADIOLIB_ERR_NONE) return false;
+  // A radio that cannot listen cannot say the channel is free. status_ says
+  // that it was the radio, not the channel.
+  status_ = startReceiveFresh();
+  if (status_ != RADIOLIB_ERR_NONE) return false;
 
   delayMicroseconds(kCcaSettleUs);
   float loudest = -200.0f;
@@ -255,6 +285,8 @@ bool Radio::channelClear() {
 // frequency, the modem, listening, and the transmission itself.
 Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, size_t len,
                           uint32_t costUs, uint32_t reserveUs) {
+  touched_ = false;
+  emitted_ = false;
   if (!ready_) return Result::Failed;
 
   const uint32_t now     = millis();
@@ -272,13 +304,13 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
     }
   }
 
+  touched_ = true;
   const uint32_t setupStartUs = micros();
   if (!select(mode, frequencyMhz)) return Result::Failed;
   setupUs_ = micros() - setupStartUs;
 
-  uint32_t tookUs = 0;
-  const Result r = transmitNow(mode, data, len, tookUs);
-  if (r == Result::Busy) return r;
+  const Result r = transmitNow(mode, data, len);
+  if (!emitted_) return r;             // busy, or the radio could not listen
 
   // Booked whether or not the radio reported success, at the time the frame
   // is on the air, which is known exactly: preamble, sync word and payload at
@@ -287,7 +319,6 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
   // a frame of 5 ms, the rest being bus transfers before and after. Booked
   // that way, FLARM and ADS-L alone came to more than the account refills,
   // and after some ten minutes of flight FANET all but stopped.
-  (void)tookUs;
   const uint32_t endMs = millis();
   budget_.charge(endMs, costUs);
   offTime_.transmitted(endMs, channel);
@@ -295,15 +326,21 @@ Radio::Result Radio::send(Mode mode, float frequencyMhz, const uint8_t* data, si
 }
 
 // Listens, if that is switched on, and transmits on whatever the modem is set
-// to. Result::Busy means nothing went out.
-Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len, uint32_t& tookUs) {
+// to. Result::Busy means nothing went out, and so does Result::Failed while
+// emitted_ is not set: then the radio could not even listen.
+Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len) {
+  emitted_ = false;
   const uint32_t listenStartUs = micros();
+  status_ = RADIOLIB_ERR_NONE;
   const bool clear = !lbt_ || channelClear();
   listenUs_ = micros() - listenStartUs;
   txUs_     = 0;
+  // Not a busy channel: it says nothing about the band, and waiting a few
+  // milliseconds does not help.
+  if (!clear && status_ != RADIOLIB_ERR_NONE) return Result::Failed;
   // The slotted protocols only: their attempts come at random moments of a
   // slot everybody shares, which makes them a fair sample of it.
-  if (lbt_ && (mode == Mode::Flarm || mode == Mode::Adsl)) load_.sample(!clear);
+  if (lbt_ && (mode == Mode::Flarm || mode == Mode::Adsl)) load_.sample(!clear, millis());
   if (!clear) {
     ++busy_;
     switch (mode) {
@@ -317,16 +354,28 @@ Radio::Result Radio::transmitNow(Mode mode, const uint8_t* data, size_t len, uin
         retryMs_ = kBackoffMinMs + uint32_t(random(kBackoffSpanMs));
         break;
     }
-    resumeReceive();
-    return Result::Busy;
+    return Result::Busy;               // the caller picks reception back up
   }
 
   receiving_ = false;
+  emitted_   = true;
   const uint32_t startUs = micros();
   status_ = chip_->transmit(data, len);
-  tookUs = micros() - startUs;
-  txUs_  = tookUs;
+  txUs_   = micros() - startUs;
+  noteChip(status_ == RADIOLIB_ERR_NONE, txErrors_);
   return status_ == RADIOLIB_ERR_NONE ? Result::Sent : Result::Failed;
+}
+
+// Back to receiving after a frame, if the radio was used at all. A frame that
+// was turned away by the account or the pause on its frequency has not
+// touched the chip, and restarting the receiver for it threw away whatever
+// was just coming in. `freshModem`: the FSK settings are sent afresh for the
+// next frame. A run of consecutive frames on one configuration was once seen
+// to stop being received after the first, and re-sending costs 9 ms.
+void Radio::afterSend(bool freshModem) {
+  if (!touched_) return;
+  if (freshModem) mode_ = Mode::None;
+  resumeReceive();
 }
 
 void Radio::setFanetCodingRate(uint8_t denominator) {
@@ -341,21 +390,15 @@ Radio::Result Radio::sendFanet(const uint8_t* data, size_t len) {
   // FANET is the one that gives way: it leaves room for the slotted frames.
   const Result r = send(Mode::Fanet, kFanetFrequency, data, len, fanetCostUs(len, fanetCr_), reserveUs_);
   if (r == Result::Sent) ++fanetCount_;
-  resumeReceive();
+  afterSend(false);
   return r;
 }
 
 Radio::Result Radio::sendFlarm(const uint8_t* data, size_t len, bool upperChannel) {
   const Result r = send(Mode::Flarm, upperChannel ? kUpperChannel : kLowerChannel, data, len,
                         kFlarmCostUs, 0);
-
-  // The FSK settings are sent afresh for the next frame. A run of consecutive
-  // frames on one configuration was once seen to stop being received after
-  // the first, and re-sending costs 9 ms.
-  mode_ = Mode::None;
-
   if (r == Result::Sent) ++flarmCount_;
-  resumeReceive();
+  afterSend(true);
   return r;
 }
 
@@ -365,11 +408,8 @@ Radio::Result Radio::sendAdsl(const uint8_t* data, size_t len, bool upperChannel
   proto::manchesterEncode(data, len, air);
   const Result r = send(Mode::Adsl, upperChannel ? kUpperChannel : kLowerChannel,
                         air, sizeof(air), kAdslCostUs, 0);
-
-  mode_ = Mode::None;
-
   if (r == Result::Sent) ++adslCount_;
-  resumeReceive();
+  afterSend(true);
   return r;
 }
 
@@ -378,25 +418,22 @@ Radio::Result Radio::sendAdsl(const uint8_t* data, size_t len, bool upperChannel
 // and one frame of 9 ms a second, which is all the caller ever asks for, is
 // under 1 %.
 Radio::Result Radio::sendAdslLdr(const uint8_t* data, size_t len) {
+  touched_ = false;
   if (!ready_ || len != proto::ads_l::kFrameBytes) return Result::Failed;
 
   uint8_t air[kLdrAirBytes];
   proto::ads_l::buildLdrPacket(data, air);
 
   Result r = Result::Failed;
+  touched_ = true;
   const uint32_t setupStartUs = micros();
   const bool selected = select(Mode::AdslLdr, kLdrFrequency);
   setupUs_ = micros() - setupStartUs;
-  if (selected) {
-    uint32_t tookUs = 0;
-    r = transmitNow(Mode::AdslLdr, air, sizeof(air), tookUs);
-  }
-
-  // The next frame of any kind sets the modem up afresh, its power included.
-  mode_ = Mode::None;
+  if (selected) r = transmitNow(Mode::AdslLdr, air, sizeof(air));
 
   if (r == Result::Sent) ++ldrCount_;
-  resumeReceive();
+  // The next frame of any kind sets the modem up afresh, its power included.
+  afterSend(true);
   return r;
 }
 
@@ -479,7 +516,6 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   // over the bus on every pass instead would keep the bus and the processor
   // busy for nothing.
   if (digitalRead(PIN_LR_IRQ) == LOW) return 0;
-  irqSeen_ |= chip_->irqFlags();
 
   if (!chip_->frameReceived()) {
     chip_->clearIrq();
@@ -488,8 +524,6 @@ size_t Radio::poll(uint8_t* buf, size_t cap) {
   }
 
   size_t len = chip_->frameLength();
-  ++rxDone_;
-  lastLen_ = uint16_t(len);
   if (len == 0 || len > cap) {
     chip_->clearIrq();
     resumeReceive();

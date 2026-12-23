@@ -112,6 +112,10 @@ std::size_t buildName(const Identity& id, const char* name,
   const std::size_t room = kNameMaxBytes - kHeaderBytes;
   std::size_t len = 0;
   while (len < room && name[len] != '\0') ++len;
+  // A name that does not fit is cut between characters, not inside one.
+  if (name[len] != '\0') {
+    while (len > 0 && (uint8_t(name[len]) & 0xC0u) == 0x80u) --len;
+  }
 
   std::memcpy(out + n, name, len);
   return n + len;

@@ -376,10 +376,17 @@ Afterwards. Any of these may carry an `id`, which is echoed in the reply:
 Replies:
 
 ```json
-{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"addr":12389208,"caps":["fanet","flarm","adsl","ldr","idreset","anyaddr","rx","vario"]}
+{"r":"hello","v":1,"fw":"0.4.1","mtu":244,"mot":true,"radio":true,"board":"T1000-E","flash":8388608,"addr":12389208,"caps":["fanet","flarm","adsl","ldr","autorx","idreset","anyaddr","rx","vario"]}
 {"r":"cfg","cfg":{...}}
 {"r":"ok","cmd":"set"}
 {"r":"ok","cmd":"set","refused":true}  an address was not allowed and kept its value; a cfg follows
+```
+
+After a `set` or `resetId` every other confirmed client is sent the `cfg`, so
+that its form shows what is in effect. A `set` that changes nothing does not
+mark the settings for writing.
+
+```json
 {"r":"err","cmd":"set","msg":"missing cfg"}
 ```
 
@@ -1248,7 +1255,22 @@ tones on the ground, so the pilot can hear it work by raising the device; the
 sink alarm and the weak-lift tick stay off on the ground, where every time the
 device is put down would set them off.
 
+### Melodies
+
+A melody is a list of notes that `tuneTick()` plays from the main loop
+(`buzzer.*`). Until 0.7.0 each one held the loop for its length, a third of a
+second for the two notes of a fix and more for the others, and the FLARM and
+ADS-L frames of that time were not sent; the tone that asks for the button
+could be set off by anybody in Bluetooth range, every ten seconds. At the
+start and on the way to switching off, outside the loop, the caller waits
+with `tuneWait()`. The vario tones give way while a melody plays and start
+afresh after it. Not heard on a device yet.
+
 ### Button
+
+The first press after a start without the button, after an update or a
+restart, did nothing up to 0.7.0, whatever it was meant for: the code waited
+for the release of a press that had never been made.
 
 The button's edges are taken by an interrupt, with the time they happened, and
 bounces within 25 ms are ignored. Read in the main loop instead, a press was
@@ -1370,7 +1392,9 @@ minutes: one
 entry per address, holding its position, its name and, for a weather station,
 its measurements, because those arrive in separate frames that belong together.
 Twenty-four entries, oldest evicted when full, cleared when reception is
-switched off. Host tests are in `test/test_rxcache`.
+switched off. The number of aircraft in range that `$PFLAU` states comes from
+it too: those whose position came in within the last 20 s. Host tests are in
+`test/test_rxcache`.
 
 It is handed over when a client opens its session with `hello`, a few entries
 per pass as the queue empties (`continueReplay()` in `main.cpp`), because the
@@ -1400,7 +1424,7 @@ every browser on iOS, do not have it.
 | Language | `TEXT` holds one dictionary per language. Static text is filled in through `data-i18n` attributes, the rest through `t(key)`. The browser's preference decides, the button in the header overrides it. Adding a language is a new dictionary and one more entry in the toggle |
 | Theme | Follows the system; the button overrides it. Every colour is a token defined for both themes |
 | Key | The key from the beacon is kept in `localStorage`, filed under the beacon's address. Storage belongs to the origin the page was opened from, so a copy opened from somewhere else asks for the button once more |
-| Settings | Every change is sent at once; typing is held back until it settles. There is no save button to forget |
+| Settings | Every change is sent at once; typing is held back until it settles. There is no save button to forget. Only what was changed goes out, and only settings the device has reported: the whole form each time put back what a second client had changed, and one field out of range held up all the others. A field being typed in is left alone when settings come in |
 | Received stations | Kept as received and put into words when drawn, so the list follows a change of language |
 
 ### Debug console
@@ -1551,7 +1575,20 @@ The LR2021 is reached the same way as the LR1110, except that RadioLib keeps
 its packet type command private rather than protected, so the subclass sends
 the raw command. Its receiver has no 234 kHz setting and uses 238 kHz.
 
-A radio that does not start is tried again every ten seconds.
+A radio that does not start is tried again every ten seconds. One that stops
+answering later is noticed by its errors: three failures in a row to start
+receiving, or to transmit, and the chip is started from scratch; if that
+fails, it counts as not started and is tried again every ten seconds. Until
+0.7.0 such a chip stayed "ready": with listening before talk every frame was
+held back as if the channel were busy, which also read as a full band and
+stretched the FANET interval. A radio that cannot listen is a failed frame
+now, not a busy channel. Not seen on a device; the chip has not failed here.
+
+After a frame the receiver is started again only if the frame got as far as
+the chip. One turned away by the airtime account or the pause on its
+frequency used to restart it all the same, and with it threw away whatever
+was coming in. The main loop also reads the radio before it sends, since
+transmitting clears a frame that has just come in.
 
 FSK settings are sent afresh before every FLARM and ADS-L frame rather than
 only when the mode changes. A run of frames on one configuration was once seen
@@ -1626,6 +1663,20 @@ the ground station listens to one slot a second, the other one the next, and
 with the formats swapping by second it only ever heard V7. FANET's window starts at
 180 ms, to leave the radio to that frame. LoRa is not slotted, but
 it occupies the radio for tens of milliseconds and is kept clear of the rest.
+
+A frame that goes out every few seconds, FANET and the ones sent every ten
+seconds while lying still, has its interval counted from the start of the
+second it went out in (`timing::intervalStart()`). Counted from the moment
+itself, the frame became due again at that same millisecond of a later
+second, and could then only go out at once or later: the frames of every
+beacon gathered at the end of the window, 107 of 129 in a log of 0.6.2
+(issue 16).
+
+The second a FLARM frame is keyed with comes from the receiver's last report,
+and whether that report is of the second that is on (`timing::flarmKeySecond()`):
+the first slot needs one of its own second, the second slot takes the last
+one before the change of second or, once the new second's first report is in,
+the second before that.
 
 Nobody hops on the low data rate channel, so the two slots mean nothing to it.
 The spec defines no time slot for it either, but describes its receivers as
@@ -1765,7 +1816,8 @@ FANET asks for the position interval to grow with the number of neighbours,
 receiver that runs, which this beacon by default does not have. What it has
 for nothing is the result of listening before every FLARM and ADS-L frame:
 `airtime::Load` keeps a running average of how often the channel was in use,
-over the last 48 attempts, some 16 s. A frame holds the channel for some 7 ms
+over the last 48 attempts, some 16 s. After a minute without an attempt, with
+both protocols switched off for one, the figure counts for nothing. A frame holds the channel for some 7 ms
 of a slot of 400, its 5 ms and the 2 ms of listening: a FLARM device, with
 one frame in each slot, comes to 1.75 % on each frequency, a beacon like this
 one, with three slotted frames a second, to about 2.6 %. Taken as 2 % a

@@ -432,6 +432,57 @@ void test_latency_is_set_per_board() {
   TEST_ASSERT_UINT32_WITHIN(1, 300, c.msIntoSecond(now));
 }
 
+// A frame sent every five seconds, as FANET is, scheduled the way the main
+// loop does it: asked for once its interval has passed, then at the moment the
+// timer picks. Every start has to lie inside the window, in both halves of it.
+void test_an_interval_frame_is_spread_over_its_window() {
+  timing::SecondClock c;
+  timing::SlotTimer slot;
+  const timing::Window w = timing::kFanetWindow;
+  const uint32_t kInterval = 5000;
+  uint32_t last = kOrigin, seed = 12345;
+  unsigned sent = 0, firstHalf = 0, late = 0;
+
+  for (uint32_t now = kOrigin; sent < 600; ++now) {
+    const uint32_t ms = (now - kOrigin) % 1000;
+    if (ms == 45) c.onReport(now);
+    if (now - last < kInterval) continue;
+    seed = seed * 1664525u + 1013904223u;
+    if (!slot.due(c, w, now, seed >> 8)) continue;
+    const uint32_t at = c.msIntoSecond(now);
+    ++sent;
+    if (at < uint32_t(w.begin + w.end) / 2) ++firstHalf;
+    if (at >= w.end) ++late;
+    last = timing::intervalStart(c, now);
+  }
+  TEST_ASSERT_EQUAL_UINT(0, late);
+  TEST_ASSERT_UINT_WITHIN(60, 300, firstHalf);
+}
+
+// The second a FLARM frame is keyed with. A report on the full second comes
+// in some 45 to 100 ms after it, the others of four a second in between.
+void test_flarm_key_second() {
+  uint32_t key = 0;
+  // first slot: the report of this second is in
+  TEST_ASSERT_TRUE(timing::flarmKeySecond(1000, 45, false, key));
+  TEST_ASSERT_EQUAL_UINT32(1000, key);
+  TEST_ASSERT_TRUE(timing::flarmKeySecond(1000, 295, false, key));     // its second of four
+  TEST_ASSERT_EQUAL_UINT32(1000, key);
+  // first slot, the last report is of the second before: no frame
+  TEST_ASSERT_FALSE(timing::flarmKeySecond(999, -205, false, key));
+  TEST_ASSERT_FALSE(timing::flarmKeySecond(999, -925, false, key));
+  // second slot, due before the first report of the new second is in
+  TEST_ASSERT_TRUE(timing::flarmKeySecond(999, -205, true, key));
+  TEST_ASSERT_EQUAL_UINT32(999, key);
+  TEST_ASSERT_TRUE(timing::flarmKeySecond(999, -925, true, key));      // at one fix a second
+  TEST_ASSERT_EQUAL_UINT32(999, key);
+  // second slot, due after it
+  TEST_ASSERT_TRUE(timing::flarmKeySecond(1000, 45, true, key));
+  TEST_ASSERT_EQUAL_UINT32(999, key);
+  // nothing for more than a second
+  TEST_ASSERT_FALSE(timing::flarmKeySecond(998, -1205, true, key));
+}
+
 void setUp() {}
 extern "C" void tearDown() {}
 
@@ -465,5 +516,7 @@ int main() {
   RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
   RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
   RUN_TEST(test_latency_is_set_per_board);
+  RUN_TEST(test_an_interval_frame_is_spread_over_its_window);
+  RUN_TEST(test_flarm_key_second);
   return UNITY_END();
 }

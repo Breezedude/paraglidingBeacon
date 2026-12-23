@@ -279,6 +279,20 @@ void test_fanet_name_is_truncated_to_fit() {
   TEST_ASSERT_EQUAL_HEX8(0x02, out[0]);                  // name frame
 }
 
+// 23 bytes of ASCII and then a character of two bytes, which would be cut in
+// half at the 24 the frame has room for.
+void test_fanet_name_is_cut_between_characters() {
+  const fanet::Identity id{1, 1};
+  uint8_t out[fanet::kNameMaxBytes] = {};
+  const char* name = "01234567890123456789012\xC3\xA4" "bc";
+  const size_t len = fanet::buildName(id, name, out);
+  TEST_ASSERT_EQUAL_UINT32(fanet::kHeaderBytes + 23, len);
+  TEST_ASSERT_EQUAL_HEX8('2', out[len - 1]);
+  // one that fits is sent whole
+  const size_t whole = fanet::buildName(id, "J\xC3\xB6rg", out);
+  TEST_ASSERT_EQUAL_UINT32(fanet::kHeaderBytes + 5, whole);
+}
+
 // ---------------------------------------------------------------------------
 //  ADS-L frames
 // ---------------------------------------------------------------------------
@@ -1108,6 +1122,7 @@ int main(int, char**) {
   RUN_TEST(test_fanet_header_and_coordinates);
   RUN_TEST(test_fanet_altitude_switches_to_coarse_steps);
   RUN_TEST(test_fanet_name_is_truncated_to_fit);
+  RUN_TEST(test_fanet_name_is_cut_between_characters);
 
   RUN_TEST(test_ads_l_golden_frame);
   RUN_TEST(test_ads_l_check_pi_is_zero);

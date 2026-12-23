@@ -45,9 +45,6 @@ class Radio {
   // receiver reads it from each frame's header, so listening is not affected.
   void setFanetCodingRate(uint8_t denominator);
 
-  // Always on the lower channel, which is where receivers listen for FLARM in
-  // the first slot of the second.
-
   // ADS-L uses both channels; which one is right depends on the slot the
   // caller is transmitting in.
   Result sendAdsl(const uint8_t* data, size_t len, bool upperChannel);
@@ -91,15 +88,11 @@ class Radio {
   uint32_t busyCount()    const { return busy_; }      // channel found in use
   uint32_t rxStartFailures() const { return rxStartFailures_; }
   uint32_t rxHops() const { return rxHops_; }   // changes of receive channel
-  // What the chip reported for the last frames, for the bench.
-  uint32_t rxDoneCount() const { return rxDone_; }
-  uint16_t lastReportedLength() const { return lastLen_; }
-  // Interrupt flags seen while receiving since the last call, OR-ed together.
-  uint32_t takeIrqSeen() { const uint32_t f = irqSeen_; irqSeen_ = 0; return f; }
+  // The chip's raw interrupt flags, for the bench.
   uint32_t irqFlagsNow() { return ready_ ? chip_->irqFlags() : 0; }
   // Percent of the FLARM and ADS-L frames that found the channel in use
   // lately, see airtime::Load. 0 without listening before talk.
-  uint8_t  loadPercent()  const { return lbt_ ? load_.percent() : 0; }
+  uint8_t  loadPercent()  const { return lbt_ ? load_.percent(millis()) : 0; }
 
   // How the last frame spent its time, in microseconds: setting the modem up,
   // listening, and the transmit call. The emission begins after the first two
@@ -118,7 +111,9 @@ class Radio {
   bool apply(Mode mode, float frequencyMhz);
   Result send(Mode mode, float frequencyMhz, const uint8_t* data, size_t len,
               uint32_t costUs, uint32_t reserveUs);
-  Result transmitNow(Mode mode, const uint8_t* data, size_t len, uint32_t& tookUs);
+  Result transmitNow(Mode mode, const uint8_t* data, size_t len);
+  void   noteChip(bool ok, uint8_t& errors);
+  void   afterSend(bool freshModem);
   bool channelClear();
   bool resumeReceive();
 
@@ -151,9 +146,13 @@ class Radio {
   uint32_t busy_       = 0;
   uint32_t rxStartFailures_ = 0;
   uint32_t rxHops_     = 0;
-  uint32_t rxDone_     = 0;
-  uint16_t lastLen_    = 0;
-  uint32_t irqSeen_    = 0;
+  // A chip that stops answering in the middle of a session: after this many
+  // failures in a row of one kind it is started from scratch.
+  static constexpr uint8_t kChipErrorLimit = 3;
+  uint8_t  rxErrors_   = 0;
+  uint8_t  txErrors_   = 0;
+  bool     touched_    = false;  // the last send got as far as the chip
+  bool     emitted_    = false;  // and as far as transmitting
   int16_t  startReceiveFresh();
   uint32_t setupUs_    = 0;
   uint32_t listenUs_   = 0;

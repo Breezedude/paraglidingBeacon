@@ -31,6 +31,7 @@ struct Entry {
   bool         used     = false;
 
   bool           hasTraffic = false;
+  uint32_t       trafficMs  = 0;      // when its position last came in
   proto::Traffic traffic;
 
   bool           hasWeather = false;
@@ -54,6 +55,9 @@ class Cache {
   void clear();
 
   unsigned      size() const;
+  // Aircraft whose position came in within the last `maxAgeMs`: what a
+  // navigation app is told is in range right now.
+  unsigned      aircraftWithin(uint32_t nowMs, uint32_t maxAgeMs) const;
   const Entry&  at(unsigned index) const { return entries_[index]; }
   unsigned      capacity() const { return kMaxEntries; }
 

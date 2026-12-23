@@ -71,7 +71,7 @@ void VarioSensors::poll() {
   }
 
   float field[3];
-  if (mag_.poll(field)) {
+  if (askBaro && mag_.poll(field)) {
     for (int k = 0; k < 3; ++k) field_[k] = field[k];
     haveField_ = true;
   }

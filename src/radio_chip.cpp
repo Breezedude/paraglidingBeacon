@@ -90,6 +90,17 @@ struct Lr2021Traits {
   // The X1 wires the chip's interrupt to DIO8, where the library assumes DIO5.
   static void beforeBegin(Modem &chip) { chip.irqDioNum = 8; }
 
+  // Our FSK frames carry 8 bits of preamble, and the rest of it is part of the
+  // sync word. With the library's preamble detector of 8 bits the LR2021 saw
+  // the preamble of every FLARM frame and the sync word of none: an X1
+  // received no FLARM or ADS-L at all, while its own frames were received
+  // fine and the LR1110 of the T1000-E, with the same settings, received
+  // everything. With the detector off it looks for the sync word straight
+  // away. Sending is not affected: the preamble sent stays as it is.
+  static int16_t afterFsk(Modem &chip, const FskSettings &f) {
+    return chip.fskFixedNoPreambleDetect(f.preambleBits, f.airBytes);
+  }
+
   // Bit rate, deviation and bandwidth go to this chip in one command, and the
   // library sends that command from each of the three setters, with whatever
   // it remembers for the other two. Started in LoRa, as here, it remembers
@@ -98,17 +109,6 @@ struct Lr2021Traits {
   // ADS-L frame on an X1 (error -706, reported from a device). So the first
   // two only serve to fill in what the library remembers, and the third is
   // the one that has to succeed.
-  // Our FSK frames carry 8 bits of preamble, and the rest of it is part of the
-  // sync word. With the library's preamble detector of 8 bits the LR2021 saw
-  // the preamble of every FLARM frame and the sync word of none: an X1
-  // received no FLARM or ADS-L at all, while it was received fine and the
-  // LR1110 of the T1000-E, with the same settings, received everything. With
-  // the detector off it looks for the sync word straight away. Sending is not
-  // affected: the preamble sent stays as it is.
-  static int16_t afterFsk(Modem &chip, const FskSettings &f) {
-    return chip.fskFixedNoPreambleDetect(f.preambleBits, f.airBytes);
-  }
-
   static int16_t modulation(Modem &chip, const FskSettings &f) {
     (void)chip.setRxBandwidth(f.rxBandwidthKhz);
     (void)chip.setFrequencyDeviation(f.deviationKhz);

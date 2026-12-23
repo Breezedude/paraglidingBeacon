@@ -26,6 +26,11 @@ static uint32_t s_dirtyMs = 0;
 // as well.
 static const uint32_t kSaveDelayMs = 15000;
 
+// The version from which the identity comes from the chip, and from which a
+// stored address is somebody's choice. Not CFG_VERSION: compared with that,
+// the next change of the file's layout would have reset every address again.
+static const int kIdentityFromChip = 2;
+
 // ---------------------------------------------------------------------------
 //  The device number comes from the factory programmed serial number in FICR,
 //  which is read only and survives reflashing. That makes every unit distinct
@@ -178,6 +183,18 @@ static void clientsFromJson(JsonObjectConst o) {
   }
 }
 
+// Up to `cap` - 1 bytes of `src`, cut between characters. Cut inside one, a
+// name in another script went on the air as invalid UTF-8.
+static void copyUtf8(char *dst, size_t cap, const char *src) {
+  size_t n = strlen(src);
+  if (n > cap - 1) {
+    n = cap - 1;
+    while (n > 0 && (uint8_t(src[n]) & 0xC0) == 0x80) --n;
+  }
+  memcpy(dst, src, n);
+  memset(dst + n, 0, cap - n);
+}
+
 // Accepts booleans, 0/1 and the strings "true"/"false"/"on"/"off" so a
 // sloppy client can never silently drop a toggle.
 static bool jsonBool(JsonVariantConst v) {
@@ -202,15 +219,13 @@ static identity::Fields ownIdentity() {
 }
 
 bool cfgApplyJson(JsonObjectConst o) {
+  const Config           was    = cfg;
   const identity::Fields before = identityOf(cfg);
 
   // First, because it decides what the addresses below are held to.
   if (!o["anyAddr"].isNull()) cfg.anyAddr = jsonBool(o["anyAddr"]);
 
-  if (o["pilot"].is<const char *>()) {
-    strncpy(cfg.pilot, o["pilot"], PILOT_NAME_MAX - 1);
-    cfg.pilot[PILOT_NAME_MAX - 1] = '\0';
-  }
+  if (o["pilot"].is<const char *>()) copyUtf8(cfg.pilot, PILOT_NAME_MAX, o["pilot"]);
   if (o["vendor"].is<int>())   cfg.vendorId = (uint8_t)o["vendor"];
   if (o["devId"].is<int>())    cfg.deviceId    = (uint16_t)o["devId"];
   if (o["fVendor"].is<int>())  cfg.flarmVendor = (uint8_t)o["fVendor"];
@@ -227,17 +242,17 @@ bool cfgApplyJson(JsonObjectConst o) {
   if (o["autoOffMin"].is<int>())
     cfg.autoOffMin = (uint16_t)constrain((int)o["autoOffMin"], 0, 120);
   if (o["acType"].is<int>())   cfg.acType   = constrain((int)o["acType"], 0, 7);
-  if (o["online"].is<bool>())  cfg.online   = jsonBool(o["online"]);
-  if (o["fanet"].is<bool>())   cfg.fanetOn  = jsonBool(o["fanet"]);
-  if (o["flarm"].is<bool>())   cfg.flarmOn  = jsonBool(o["flarm"]);
-  if (o["adsl"].is<bool>())    cfg.adslOn   = jsonBool(o["adsl"]);
-  if (o["ldr"].is<bool>())     cfg.adslLdrOn = jsonBool(o["ldr"]);
+  if (!o["online"].isNull())   cfg.online   = jsonBool(o["online"]);
+  if (!o["fanet"].isNull())    cfg.fanetOn  = jsonBool(o["fanet"]);
+  if (!o["flarm"].isNull())    cfg.flarmOn  = jsonBool(o["flarm"]);
+  if (!o["adsl"].isNull())     cfg.adslOn   = jsonBool(o["adsl"]);
+  if (!o["ldr"].isNull())      cfg.adslLdrOn = jsonBool(o["ldr"]);
   if (o["adslAddr"].is<int>()) {
     int64_t v = o["adslAddr"].as<int64_t>();
     cfg.adslAddr = uint32_t(v < 0 ? 0 : (v > 0xFFFFFF ? 0xFFFFFF : v));
   }
   if (o["adslTable"].is<int>()) cfg.adslTable = (uint8_t)constrain((int)o["adslTable"], 0, 63);
-  if (o["gnssVrtc"].is<bool>()) cfg.gnssVrtc = jsonBool(o["gnssVrtc"]);
+  if (!o["gnssVrtc"].isNull()) cfg.gnssVrtc = jsonBool(o["gnssVrtc"]);
   if (o["trackMs"].is<int>())  cfg.trackMs  = constrain((int)o["trackMs"], 5000, 60000);
   if (o["nameMs"].is<int>())   cfg.nameMs   = constrain((int)o["nameMs"], 0, 2000000);
   if (o["txPower"].is<int>())  cfg.txPower  = constrain((int)o["txPower"], -9, 22);
@@ -260,8 +275,12 @@ bool cfgApplyJson(JsonObjectConst o) {
   cfg.adslAddr    = taken.adslAddress;
   cfg.adslTable   = taken.adslTable;
 
-  s_dirty   = true;
-  s_dirtyMs = millis();
+  // Only a change is worth a write: the page sends its settings on every
+  // touch, and each write holds the main loop for most of a second.
+  if (memcmp(&was, &cfg, sizeof(cfg)) != 0) {
+    s_dirty   = true;
+    s_dirtyMs = millis();
+  }
   return taken == wanted;
 }
 
@@ -307,7 +326,7 @@ bool cfgLoad() {
     if (doc["fDevId"].is<int>())    f.flarmDevice = (uint16_t)doc["fDevId"];
     if (doc["adslAddr"].is<int>())  f.adslAddress = doc["adslAddr"].as<uint32_t>();
     if (doc["adslTable"].is<int>()) f.adslTable   = (uint8_t)doc["adslTable"].as<int>();
-    if (stored >= CFG_VERSION && !identity::allowed(f) && identity::allowed(f, true)) {
+    if (stored >= kIdentityFromChip && !identity::allowed(f) && identity::allowed(f, true)) {
       cfg.anyAddr = true;
       widened     = true;
     }
@@ -315,11 +334,13 @@ bool cfgLoad() {
   cfgApplyJson(doc.as<JsonObjectConst>());
   clientsFromJson(doc.as<JsonObjectConst>());
 
-  if (stored < CFG_VERSION) {
+  if (stored < kIdentityFromChip) {
     // Files written before the identity was derived from the chip carry a
     // fixed address that every unit of that build shared. Take the derived one
     // and keep the rest of the settings.
     cfgResetIdentity();
+  }
+  if (stored < CFG_VERSION) {
     cfg.version = CFG_VERSION;
     s_dirty   = true;       // persisted by the next settled save
     s_dirtyMs = millis();

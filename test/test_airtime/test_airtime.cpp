@@ -294,18 +294,44 @@ void test_off_time_across_the_wrap() {
 
 void test_load_says_nothing_before_it_knows() {
   Load load;
-  for (int i = 0; i < 15; ++i) load.sample(true);
-  TEST_ASSERT_EQUAL_UINT8(0, load.percent());
-  load.sample(true);
-  TEST_ASSERT_EQUAL_UINT8(100, load.percent());
+  for (int i = 0; i < 15; ++i) load.sample(true, 1000);
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent(1000));
+  load.sample(true, 1000);
+  TEST_ASSERT_EQUAL_UINT8(100, load.percent(1000));
 }
 
 void test_load_follows_the_channel() {
   Load load;
-  for (int i = 0; i < 400; ++i) load.sample(i % 4 == 0);       // a quarter busy
-  TEST_ASSERT_UINT8_WITHIN(4, 25, load.percent());
-  for (int i = 0; i < 400; ++i) load.sample(false);            // and empty again
-  TEST_ASSERT_EQUAL_UINT8(0, load.percent());
+  for (int i = 0; i < 400; ++i) load.sample(i % 4 == 0, 1000);  // a quarter busy
+  TEST_ASSERT_UINT8_WITHIN(4, 25, load.percent(1000));
+  for (int i = 0; i < 400; ++i) load.sample(false, 1000);       // and empty again
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent(1000));
+}
+
+// Without attempts there is nothing to say about the band: the figure of a
+// minute ago is dropped, and the next attempts start from nothing.
+void test_load_expires_without_attempts() {
+  Load load;
+  for (int i = 0; i < 100; ++i) load.sample(true, 1000 + i * 300);
+  const uint32_t last = 1000 + 99 * 300;
+  TEST_ASSERT_EQUAL_UINT8(100, load.percent(last + Load::kStaleMs - 1));
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent(last + Load::kStaleMs));
+  load.sample(false, last + Load::kStaleMs + 5000);
+  TEST_ASSERT_EQUAL_UINT8(0, load.percent(last + Load::kStaleMs + 5000));
+  // a frame every ten seconds, as on the ground, keeps it alive
+  Load slow;
+  for (int i = 0; i < 20; ++i) slow.sample(true, 1000 + i * 10000);
+  TEST_ASSERT_EQUAL_UINT8(100, slow.percent(1000 + 19 * 10000 + 9000));
+}
+
+// The first rule set is the one the account starts full under.
+void test_starts_full_under_the_rule_it_is_given() {
+  Budget polite;
+  polite.setRule(kPolite, 5000);
+  TEST_ASSERT_EQUAL_INT64(kPolite.capacityUs, polite.levelUs(5000));
+  Budget duty;
+  duty.setRule(kDutyCycle, 5000);
+  TEST_ASSERT_EQUAL_INT64(kDutyCycle.capacityUs, duty.levelUs(5000));
 }
 
 void test_fanet_interval_grows_with_the_load() {
@@ -341,6 +367,8 @@ int main() {
   RUN_TEST(test_fanet_every_second_beside_the_others_is_thinned_out);
   RUN_TEST(test_load_says_nothing_before_it_knows);
   RUN_TEST(test_load_follows_the_channel);
+  RUN_TEST(test_load_expires_without_attempts);
+  RUN_TEST(test_starts_full_under_the_rule_it_is_given);
   RUN_TEST(test_fanet_interval_grows_with_the_load);
   RUN_TEST(test_off_time);
   RUN_TEST(test_off_time_across_the_wrap);

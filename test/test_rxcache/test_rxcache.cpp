@@ -139,7 +139,20 @@ void test_clear_forgets_everything() {
 }
 
 // ---------------------------------------------------------------------------
-extern "C" void setUp() {}
+extern "C" // The count a navigation app is given: aircraft whose position came in
+// lately. A name or a weather report is not a position.
+void test_aircraft_in_range_are_those_heard_lately() {
+  rx::Cache c;
+  c.note(1000, traffic(0x110001));
+  c.note(5000, traffic(0x110002));
+  c.note(6000, weather(0x110003));
+  TEST_ASSERT_EQUAL_UINT(2, c.aircraftWithin(6000, 20000));
+  c.note(24000, named(0x110001, "A"));          // heard again, but no position
+  TEST_ASSERT_EQUAL_UINT(1, c.aircraftWithin(24000, 20000));
+  TEST_ASSERT_EQUAL_UINT(0, c.aircraftWithin(26000, 20000));
+}
+
+void setUp() {}
 extern "C" void tearDown() {}
 
 int main() {
@@ -153,5 +166,6 @@ int main() {
   RUN_TEST(test_a_full_cache_drops_the_oldest);
   RUN_TEST(test_a_recycled_slot_does_not_inherit_the_previous_station);
   RUN_TEST(test_clear_forgets_everything);
+  RUN_TEST(test_aircraft_in_range_are_those_heard_lately);
   return UNITY_END();
 }

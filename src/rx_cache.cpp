@@ -32,6 +32,7 @@ void Cache::note(uint32_t nowMs, const proto::Traffic& t) {
   Entry& e = obtain(nowMs, t.address);
   e.traffic    = t;
   e.hasTraffic = true;
+  e.trafficMs  = nowMs;
 }
 
 void Cache::note(uint32_t nowMs, const proto::Weather& w) {
@@ -53,6 +54,13 @@ void Cache::expire(uint32_t nowMs) {
 
 void Cache::clear() {
   for (auto& e : entries_) e = Entry{};
+}
+
+unsigned Cache::aircraftWithin(uint32_t nowMs, uint32_t maxAgeMs) const {
+  unsigned n = 0;
+  for (const auto& e : entries_)
+    if (e.used && e.hasTraffic && uint32_t(nowMs - e.trafficMs) <= maxAgeMs) ++n;
+  return n;
 }
 
 unsigned Cache::size() const {

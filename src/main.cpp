@@ -394,26 +394,46 @@ bool fadeGreen(uint8_t from, uint8_t to, uint16_t ms, bool requireButton) {
   return true;
 }
 
-void melodyFix()   { beep(1175, 90); beep(1568, 180); }
+// The melodies play without holding the main loop up, see buzzer.h. Outside
+// the loop, at the start and on the way to switching off, the caller waits
+// for them with tuneWait().
+template <size_t N>
+void play(const Note (&notes)[N]) { tunePlay(notes, uint8_t(N), cfg.buzzerVol); }
+
+constexpr Note kTuneFix[]     = {{1175, 90}, {1568, 180}};
 // The same two notes the other way round, so losing the fix is recognisable
 // as the opposite of gaining it without having to be learned separately.
-void melodyFixLost() { beep(1568, 90); beep(1175, 220); }
+constexpr Note kTuneFixLost[] = {{1568, 90}, {1175, 220}};
 // Deliberately unlike any of the others: a device asking for permission should
 // not be mistaken for one reporting a fix.
-void melodyAskPairing() {
-  for (uint8_t i = 0; i < 2; ++i) { beep(1319, 70); delay(60); beep(988, 70); delay(140); }
-}
-void feel(haptic::Effect e) { if (cfg.haptic) haptic::play(e); }
-
-void melodyPaired() { beep(988, 70); beep(1319, 70); beep(1760, 160); }
-void melodyOn()    { beep(880, 80); beep(1175, 80); beep(1568, 150); }
+constexpr Note kTuneAskPairing[] = {{1319, 70}, {0, 60}, {988, 70}, {0, 140},
+                                    {1319, 70}, {0, 60}, {988, 70}, {0, 140}};
+constexpr Note kTunePaired[]  = {{988, 70}, {1319, 70}, {1760, 160}};
+constexpr Note kTuneOn[]      = {{880, 80}, {1175, 80}, {1568, 150}};
 // A cable plugged into or pulled out of a device that is switched off. Short,
 // because nothing else happens: up for in, down for out.
-void melodyPlugged()   { beep(1047, 60); beep(1319, 90); }
-void melodyUnplugged() { beep(1319, 60); beep(1047, 90); }
-void melodyRefuse(){ beep(300, 260); delay(70); beep(240, 420); }
+constexpr Note kTunePlugged[]   = {{1047, 60}, {1319, 90}};
+constexpr Note kTuneUnplugged[] = {{1319, 60}, {1047, 90}};
+constexpr Note kTuneRefuse[]  = {{300, 260}, {0, 70}, {240, 420}};
+constexpr Note kTuneVarioOn[]  = {{1000, 60}, {1500, 60}, {2000, 90}};
+constexpr Note kTuneVarioOff[] = {{2000, 60}, {1500, 60}, {1000, 90}};
+constexpr Note kTuneStatus[]  = {{1500, 80}};
+constexpr Note kTuneBeep[]    = {{1400, 180}};
+
+void melodyFix()         { play(kTuneFix); }
+void melodyFixLost()     { play(kTuneFixLost); }
+void melodyAskPairing()  { play(kTuneAskPairing); }
+void melodyPaired()      { play(kTunePaired); }
+void melodyRefuse()      { play(kTuneRefuse); }
+// These three are for outside the main loop, and wait.
+void melodyOn()          { play(kTuneOn); tuneWait(); }
+void melodyPlugged()     { play(kTunePlugged); tuneWait(); }
+void melodyUnplugged()   { play(kTuneUnplugged); tuneWait(); }
+
+void feel(haptic::Effect e) { if (cfg.haptic) haptic::play(e); }
 
 void melodyLowBattery() {
+  tuneStop();
   const uint8_t v = cfg.buzzerVol;
   beep(587, 220);
   beep(523, 220);
@@ -429,6 +449,7 @@ void melodyLowBattery() {
 
 void shutdownIndication() {
   shuttingDown = true;
+  tuneStop();
   feel(haptic::Effect::Off);                 // runs on its own, along with the tones
   constexpr uint16_t notes[3] = {1568, 1175, 784};
   constexpr uint16_t spans[3] = {160, 160, 320};
@@ -607,11 +628,6 @@ int8_t chargeState() {
   return 0;
 }
 
-bool usbLine() {
-  const uint8_t p = board().usbDetectPin;
-  return p != kNoPin && digitalRead(p) == HIGH;
-}
-
 bool batteryBelowCutoff() {
   if (cfg.lowVoltMv == 0 || !batteryValid) return false;
   if (usbPresent()) return false;            // charging, do not interfere
@@ -743,6 +759,7 @@ void powerOffNow() {
 
 void enterSystemOff() {
   watchdogFeed();
+  tuneWait();                                // a melody that says why, to its end
   haptic::end();
 
   // The session ends here: persist whatever the client changed, so an
@@ -927,8 +944,9 @@ const char *const kGnssSetup[] = {
     "$PAIR066,1,1,1,1,0,0",
 
     // Four positions a second. ADS-L may carry a position at most 500 ms old
-    // (spec G.1.16), and its slots begin 600 and 860 ms after the second:
-    // with one fix a second, every frame would be too old.
+    // (spec G.1.16), and its slots begin 600 and 825 ms after the second:
+    // with one fix a second, every frame would be too old. A place in the
+    // list only: what is sent for it is kGnssRates, see GnssPhase::Setup.
     "$PAIR050,250",
 
     // Only the sentences that are actually read: position on every fix, and
@@ -947,7 +965,7 @@ constexpr uint8_t kGnssSetupCount = sizeof(kGnssSetup) / sizeof(kGnssSetup[0]);
 // receiver has a 3D fix, which is when its edge is aligned to UTC. Sent on
 // every start, like the rest, so that the line does not depend on what the
 // module was delivered with. The command is from the protocol specification
-// of Quectel's modules on the same chip; not tried on a device.
+// of Quectel's modules on the same chip; an X1 takes it.
 const char *const kGnssPpsSetup = "$PAIR752,2,100";
 
 constexpr uint8_t  kGnssLockRepeats  = 25;
@@ -996,8 +1014,8 @@ enum class GnssPhase : uint8_t {
 // found at one fix a second later on is set up again.
 constexpr uint8_t  kGnssDeafTries   = 3;       // times it is switched off and on
 constexpr uint8_t  kGnssQueryTries  = 4;
-// The fix intervals to ask for, best first. An X1 was seen to refuse 250 ms
-// (result 2) and stay at one fix a second; whether it takes 500 is not known.
+// The fix intervals to ask for, best first. An X1 refuses both (result 2) and
+// stays at one fix a second.
 const char *const kGnssRates[]     = {"$PAIR050,250", "$PAIR050,500"};
 constexpr uint16_t kGnssRateMsOf[] = {250, 500};
 constexpr uint8_t  kGnssRateCount  = 2;
@@ -1353,8 +1371,13 @@ bool motionActive() {
 // ground stays visible without occupying the band. Only asked here; the time
 // is noted once the frame has actually been dealt with, so one that had to
 // wait for the channel keeps its turn.
+//
+// The time noted is the start of that second, see timing::intervalStart(), and
+// the question comes at the moment picked within a later one: half a second
+// of margin, so that a clock corrected by a few milliseconds does not make
+// the frame a second late.
 bool idleTrackingDue(uint32_t lastMs) {
-  return millis() - lastMs >= kIdleTrackingMs;
+  return millis() - lastMs >= kIdleTrackingMs - 500;
 }
 
 // Passes on edges of the pulse line that came in since the last pass. An edge
@@ -1601,8 +1624,9 @@ void sendFanet() {
   // Over budget, the frame stays due and is tried again in a later second.
   if (r == Radio::Result::NoBudget) return;
 
-  if (nameDue) { lastNameMs = now; nameSent = true; }
-  else         lastTrackingMs = now;
+  // Due again before the window opens, so the moment is picked from all of it.
+  if (nameDue) { lastNameMs = timing::intervalStart(utcClock, now); nameSent = true; }
+  else         lastTrackingMs = timing::intervalStart(utcClock, now);
   if (r == Radio::Result::Sent) flashTx();
 }
 
@@ -1646,33 +1670,46 @@ proto::flarm::Aircraft flarmAircraft(uint8_t fanetType) {
   }
 }
 
-// How old the receiver's last report may be for its time to be the current
-// second: reports come at least once a second, and the frame goes out 0.5 to
-// 0.6 s into it.
-constexpr uint32_t kFlarmMaxReportAgeMs = 1100;
+// What FLARM and ADS-L need before a frame: the radio, a live position, and
+// the time, which keys the one and stamps the other. A wrong clock is as
+// useless to a receiver as a wrong position.
+bool slottedReady() {
+  return radio.ready() && haveFix() && gps.date.isValid() && gps.time.isValid();
+}
+
+// What every slotted frame goes through after the attempt. False when it
+// found the channel in use and waits for another try inside its window; true
+// when the second is dealt with, whatever came of it.
+bool slottedDone(const char* what, Radio::Result r, uint32_t startMs, timing::SlotTimer& slot,
+                 const timing::Window& window, uint32_t& lastIdle) {
+  debugTx(what, r, startMs);
+  if (r == Radio::Result::Busy &&
+      slot.defer(utcClock, window, millis(), radio.retryDelayMs())) return false;
+  lastIdle = timing::intervalStart(utcClock, millis());
+  if (r == Radio::Result::Sent) flashTx();
+  return true;
+}
 
 // One FLARM frame, in the first slot on 868.2 MHz or the second on 868.4.
 void sendFlarmIn(bool upper) {
-  if (!cfg.flarmOn || !radio.ready() || !haveFix()) return;
-  // The frame is keyed on the time of transmission, so a wrong clock is as
-  // useless to a receiver as a wrong position.
-  if (!gps.date.isValid() || !gps.time.isValid()) return;
-
-  // That time is the one of the receiver's last report. A fix counts as live
-  // for some seconds after it, but a frame keyed with the time of a report
-  // that is more than a second old says the wrong second, and nobody can
-  // read it. No frame is better than that one.
-  if (millis() - lastFixMs > kFlarmMaxReportAgeMs) return;
+  if (!cfg.flarmOn || !slottedReady()) return;
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
   const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
-  if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
+  const uint32_t now = millis();
+  if (!slot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
   if (!motionActive() && !idleTrackingDue(lastIdle)) return;
+
+  // The frame is keyed with its second, which comes from the receiver's last
+  // report: see timing::flarmKeySecond().
+  uint32_t keySecond = 0;
+  if (!timing::flarmKeySecond(gnssUnixTime(), int32_t(lastFixMs - utcClock.secondStart(now)),
+                              upper, keySecond)) return;
 
   const gnss::Position& fix = gnssFilter.position();
 
@@ -1686,15 +1723,7 @@ void sendFlarmIn(bool upper) {
   s.airborne    = sendAsAirborne();
   s.address     = (uint32_t(cfg.flarmVendor) << 16) | cfg.flarmDevId;
   s.aircraft    = flarmAircraft(cfg.acType);
-  s.utcSeconds  = toUnixTime(gps.date.year(), gps.date.month(), gps.date.day(),
-                             gps.time.hour(), gps.time.minute(), gps.time.second());
-  if (upper) {
-    // Due early in a second, the frame belongs to the slot of the one before,
-    // and is keyed with that. The last report is of that second until the
-    // first of the new one has come in, some 45 ms after it began.
-    const bool reportOfThisSecond = int32_t(lastFixMs - utcClock.secondStart(millis())) >= 0;
-    if (reportOfThisSecond) s.utcSeconds -= 1;
-  }
+  s.utcSeconds  = keySecond;
 
   // Alternating keeps receivers that only understand the older format served,
   // see proto::flarm::alternateFormat().
@@ -1714,13 +1743,9 @@ void sendFlarmIn(bool upper) {
 
   const uint32_t txStartMs = millis();
   const Radio::Result r = radio.sendFlarm(frame, sizeof(frame), upper);
-  debugTx(upper ? (lastFrameWasV7 ? "flarm7-upper" : "flarm6-upper")
-                : (lastFrameWasV7 ? "flarm7" : "flarm6"), r, txStartMs);
-  if (r == Radio::Result::Busy &&
-      slot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
-
-  lastIdle = millis();
-  if (r == Radio::Result::Sent) flashTx();
+  slottedDone(upper ? (lastFrameWasV7 ? "flarm7-upper" : "flarm6-upper")
+                    : (lastFrameWasV7 ? "flarm7" : "flarm6"),
+              r, txStartMs, slot, window, lastIdle);
 }
 
 void sendFlarm() {
@@ -1777,10 +1802,7 @@ void buildAdslFrame(uint8_t frame[proto::ads_l::kFrameBytes]) {
   s.address      = cfg.adslAddr ? cfg.adslAddr
                                 : (uint32_t(cfg.flarmVendor) << 16) | cfg.flarmDevId;
   s.aircraft    = uint8_t(adslCategory(cfg.acType));
-  s.timestamp   = adslTimestamp(toUnixTime(gps.date.year(), gps.date.month(),
-                                           gps.date.day(), gps.time.hour(),
-                                           gps.time.minute(), gps.time.second()),
-                                gps.time.centisecond());
+  s.timestamp   = adslTimestamp(gnssUnixTime(), gps.time.centisecond());
   if (gps.hdop.isValid() && gps.hdop.value() > 0) {
     s.horizontalAccuracy = proto::ads_l::horizontalAccuracyCode(
         proto::ads_l::hfomFromHdop(float(gps.hdop.hdop())));
@@ -1798,8 +1820,7 @@ bool adslDue(uint32_t lastIdleMs) {
 }
 
 void sendAdsl() {
-  if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
-  if (!gps.date.isValid() || !gps.time.isValid()) return;
+  if (!cfg.adslOn || !slottedReady()) return;
 
   // The two channels take turns, and each belongs to a different slot: the
   // upper one to the first, the lower one to the second, which is the reverse
@@ -1817,20 +1838,16 @@ void sendAdsl() {
   buildAdslFrame(frame);
 
   const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
-  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
-  if (r == Radio::Result::Busy &&
-      adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
-
-  lastIdleAdslMs = millis();
-  if (r == Radio::Result::Sent) flashTx();
-  adslUpperChannel = !adslUpperChannel;
+  if (slottedDone(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now, adslSlot, window,
+                  lastIdleAdslMs)) {
+    adslUpperChannel = !adslUpperChannel;
+  }
 }
 
 // The same frame on the low data rate channel in the O-band. Independent of
 // the two channels above: either can be switched on without the other.
 void sendAdslLdr() {
-  if (!cfg.adslLdrOn || !radio.ready() || !haveFix()) return;
-  if (!gps.date.isValid() || !gps.time.isValid()) return;
+  if (!cfg.adslLdrOn || !slottedReady()) return;
 
   if (!ldrSlot.due(utcClock, timing::kAdslLdrWindow, millis(),
                    uint32_t(random(0x7FFFFFFF)))) return;
@@ -1841,12 +1858,7 @@ void sendAdslLdr() {
 
   const uint32_t txStartMs = millis();
   const Radio::Result r = radio.sendAdslLdr(frame, sizeof(frame));
-  debugTx("adsl-ldr", r, txStartMs);
-  if (r == Radio::Result::Busy &&
-      ldrSlot.defer(utcClock, timing::kAdslLdrWindow, millis(), radio.retryDelayMs())) return;
-
-  lastIdleLdrMs = millis();
-  if (r == Radio::Result::Sent) flashTx();
+  slottedDone("adsl-ldr", r, txStartMs, ldrSlot, timing::kAdslLdrWindow, lastIdleLdrMs);
 }
 
 // ---------------------------------------------------------------------------
@@ -2023,8 +2035,8 @@ constexpr uint32_t kShortPressMs   = 1000;
 constexpr uint32_t kDoubleTapMs    = 300;
 
 void announceVario(bool on) {
-  if (on) { beep(1000, 60); beep(1500, 60); beep(2000, 90); }
-  else    { beep(2000, 60); beep(1500, 60); beep(1000, 90); }
+  if (on) play(kTuneVarioOn);
+  else    play(kTuneVarioOff);
 }
 
 // The vario mode as last acted on, so a change arriving from the page is
@@ -2078,13 +2090,15 @@ void onButtonEdge() {
   pushEdge(down, ms);
 }
 
-void attachButton() {
-  if (edgesAttached) return;
+// True when the interrupt was attached by this call.
+bool attachButton() {
+  if (edgesAttached) return false;
   stableDown = digitalRead(PIN_BUTTON) == HIGH;
   lastEdgeMs = millis();
   edgeHead = edgeTail = 0;
   attachInterrupt(PIN_BUTTON, onButtonEdge, CHANGE);
   edgesAttached = true;
+  return true;
 }
 
 void detachButton() {
@@ -2128,7 +2142,10 @@ void handleButton() {
   static uint32_t tapReleasedAt = 0;    // a short press waiting for a second one
   static bool     secondTap = false;
 
-  attachButton();
+  // A start without the button, after an update or a restart, has no press to
+  // wait out. Waited for all the same, the first press did nothing: not the
+  // status, not letting a client in, not switching off.
+  if (attachButton()) released = !stableDown;
 
   bool down; uint32_t at;
   while (nextEdge(down, at)) {
@@ -2196,7 +2213,7 @@ void handleButton() {
   if (!isDown && tapReleasedAt && millis() - tapReleasedAt >= kDoubleTapMs) {
     tapReleasedAt = 0;
     feel(haptic::Effect::Confirm);
-    beep(1500, 80);
+    play(kTuneStatus);
     bleSendStatus();
   }
 }
@@ -2249,21 +2266,13 @@ AircraftType adslToNmeaAircraft(uint8_t category) {
 //  what navigation applications understand regardless of how the frame
 //  arrived. Weather stations have no standard sentence and use our own.
 
-constexpr size_t   kMaxTargets      = 16;
-constexpr uint32_t kTargetTimeoutMs = 20000;   // drop a target after silence
+// An aircraft counts as in range for this long after its last position, for
+// the status sentence.
+constexpr uint32_t kTargetTimeoutMs = 20000;
 
-struct Target {
-  uint32_t address  = 0;
-  uint32_t lastSeen = 0;
-  bool     used     = false;
-};
-
-Target   targets[kMaxTargets];
-
-// The targets above are only addresses and timestamps, enough to count what is
-// in range for the status sentence. This keeps the reports themselves, so a
-// client that connects a minute later starts with what is in the air rather
-// than with an empty list.
+// What was heard in the last minutes, so a client that connects a minute
+// later starts with what is in the air rather than with an empty list. The
+// count of aircraft in range comes from it as well.
 rx::Cache rxCache;
 uint32_t lastStatusSentenceMs = 0;
 uint32_t rxFrameCount   = 0;
@@ -2287,41 +2296,7 @@ Radio::Mode wantedRxMode() {
   }
 }
 
-// Remembers a target and reports how many are currently being tracked.
-unsigned noteTarget(uint32_t address) {
-  const uint32_t now = millis();
-  int free = -1;
-
-  for (size_t i = 0; i < kMaxTargets; ++i) {
-    if (targets[i].used && now - targets[i].lastSeen > kTargetTimeoutMs) {
-      targets[i].used = false;
-    }
-    if (targets[i].used && targets[i].address == address) {
-      targets[i].lastSeen = now;
-      address = 0;                    // already counted
-    } else if (!targets[i].used && free < 0) {
-      free = int(i);
-    }
-  }
-
-  if (address != 0 && free >= 0) {
-    targets[free] = Target{address, now, true};
-  }
-
-  unsigned count = 0;
-  for (const auto& t : targets) if (t.used) ++count;
-  return count;
-}
-
-unsigned trackedCount() {
-  const uint32_t now = millis();
-  unsigned count = 0;
-  for (auto& t : targets) {
-    if (t.used && now - t.lastSeen > kTargetTimeoutMs) t.used = false;
-    if (t.used) ++count;
-  }
-  return count;
-}
+unsigned trackedCount() { return rxCache.aircraftWithin(millis(), kTargetTimeoutMs); }
 
 nmea::Own ownPosition() {
   nmea::Own own;
@@ -2343,9 +2318,9 @@ void emitSentence(const char* line, size_t len) {
 }
 
 void reportTraffic(const Traffic& t) {
-  const unsigned tracked = noteTarget(t.address);
   ++rxDecodedCount;
   rxCache.note(millis(), t);
+  const unsigned tracked = trackedCount();
 
   char line[128];
   emitSentence(line, nmea::buildTraffic(line, sizeof(line), t, ownPosition()));
@@ -2389,9 +2364,12 @@ void continueReplay() {
 
   // The most one entry produces: a position, a weather report and a name.
   constexpr size_t kEntryRoom = 512;
+  // And room for an answer: the settings a client asks for while the replay
+  // runs are some 450 bytes, and an answer that does not fit is dropped.
+  constexpr size_t kReplyRoom = 640;
   const unsigned tracked = trackedCount();
 
-  while (replayNext < rxCache.capacity() && bleEventRoom() >= kEntryRoom) {
+  while (replayNext < rxCache.capacity() && bleEventRoom() >= kEntryRoom + kReplyRoom) {
     const rx::Entry& e = rxCache.at(replayNext++);
     if (!e.used) continue;
     const uint32_t age = (now - e.lastSeen) / 1000U;
@@ -2455,14 +2433,13 @@ void pollRadio() {
   const Radio::Mode wanted = wantedRxMode();
   if (radio.listening() != wanted) {
     radio.listen(wanted);
-    if (wanted == Radio::Mode::None) {
-      for (auto& t : targets) t.used = false;
-      rxCache.clear();
-    }
+    if (wanted == Radio::Mode::None) rxCache.clear();
   }
   if (wanted == Radio::Mode::None) return;
 
-  uint8_t frame[64];
+  // The longest LoRa frame: a FANET message can be that long, and whoever
+  // sent it is a neighbour like any other.
+  uint8_t frame[255];
   // The channel stays the same through poll(): a hop happens only above.
   const bool rxUpper = radio.rxUpper();
   const size_t len = radio.poll(frame, sizeof(frame));
@@ -2627,6 +2604,17 @@ void sendSensorSentences() {
 }
 
 void varioTick() {
+  // A melody has the buzzer. The vario tone starts afresh after it, since the
+  // melody has left the buzzer in a state the vario did not set.
+  static bool gaveWay = false;
+  if (tunePlaying()) {
+    gaveWay = true;
+    return;
+  }
+  if (gaveWay) {
+    gaveWay = false;
+    varioSound.stop();
+  }
   if (!cfg.vario) return;
   varioSound.tick(reportedClimb(), reportedClimbValid(), flightState.airborne(), cfg.buzzerVol);
 }
@@ -2674,7 +2662,6 @@ void fillStatus(LiveStatus& st) {
   st.baro       = varioSensors.hasBaro();
   st.haptic      = haptic::present();
   st.chargeState = chargeState();
-  st.usbLine     = usbLine();
   st.imu        = varioSensors.hasImu();
   st.mag        = varioSensors.hasMag();
   st.flashBytes = boardFlashBytes();
@@ -2709,7 +2696,7 @@ void onConfigChanged() {
   radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
   radio.listen(wantedRxMode());
 }
-void onBeepRequest(uint8_t volume) { beepAt(1400, 180, volume); }
+void onBeepRequest(uint8_t volume) { tunePlay(kTuneBeep, 1, volume); }
 void onForceAir(bool on) { forceAir = on; }
 
 // What the device is, for whoever opens the serial port. Printed at start, and
@@ -2731,12 +2718,6 @@ void printBanner() {
   Serial.printf("Motion   : %s, auto-off %s, cutoff %u mV\r\n",
                 motionOk ? "ok" : "NOT FOUND (motion auto-off disabled)",
                 (cfg.autoOffMin && motionOk) ? "on" : "off", cfg.lowVoltMv);
-  {
-    int32_t e[4];
-    bleServiceErrors(e);
-    Serial.printf("BLE setup: nmea %ld, config %ld, tx %ld, rx %ld\r\n", (long)e[0], (long)e[1],
-                  (long)e[2], (long)e[3]);
-  }
   Serial.printf("Transmit : fanet %d, flarm %d, adsl %d, ldr %d, lbt %d, power %d dBm\r\n",
                 cfg.fanetOn, cfg.flarmOn, cfg.adslOn, cfg.adslLdrOn, cfg.lbt, cfg.txPower);
   Serial.printf("Reset    : reason %08lX, stage %02X\r\n", (unsigned long)readResetReason(),
@@ -2881,7 +2862,6 @@ void injectTestFrames() {
   debugLine("test frames: fanet 110001, flarm DD0002 DD0003, ads-l 3F0004, weather BD080B");
 }
 
-#if BENCH_KEYS
 // Looks for a pulse-per-second line: every pin configured as an input gets
 // its input buffer connected for three seconds, is sampled every millisecond,
 // and is put back as it was. Outputs and the pins of peripherals are left
@@ -2928,7 +2908,6 @@ void scanForPulses() {
   }
   Serial.printf("pin scan done\r\n");
 }
-#endif
 
 // Single keys from the terminal, for testing on the bench.
 void debugCommands() {
@@ -2999,19 +2978,18 @@ void debugCommands() {
         uint32_t seen = 0;
         const uint32_t start = millis();
         while (millis() - start < 2000) { seen |= radio.irqFlagsNow(); watchdogFeed(); delay(2); }
-        debugLine("irq flags while %s: polled %08lX, at the line %08lX", cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
-                  (unsigned long)seen, (unsigned long)radio.takeIrqSeen());
+        debugLine("irq flags while %s: %08lX",
+                  cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  (unsigned long)seen);
         break;
       }
       case 'v':
         // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
         cfg.rxOn    = true;
         cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
-        debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed, "
-                  "%lu frames, last length %u",
+        debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed",
                   cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
-                  (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures(),
-                  (unsigned long)radio.rxDoneCount(), unsigned(radio.lastReportedLength()));
+                  (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures());
         break;
       case 'R':
         cfg.rxOn = !cfg.rxOn;                  // until the restart, not saved
@@ -3086,8 +3064,13 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices, "
-                  "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, "
+                  "R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices");
+        debugLine("keys: p = press the button, P = hold it 5 s, x = off, r = restart, h = hang, "
+                  "b = bluetooth, charger and motor, i = radio interrupt flags");
+        debugLine("keys, receiver: g = GSV, 1 = 1 Hz, c = GPS alone, d = deaf, G = supply off 5 s, "
+                  "K = cold start, J = jamming detection, y = pulse without fix, u = pulse line "
+                  "voltage, S = scan the pins for a pulse");
         break;
       default:
         break;
@@ -3166,10 +3149,9 @@ void setup() {
   // The accelerometer is the T1000-E's. The X1 has none, and its bus is
   // better not asked for parts that are not there.
   enterStage(Stage::Sensors);
-  bool accelOk = false;
   if (!skipping(Stage::Sensors)) {
     i2cStart();
-    if (board().id == BoardId::T1000E) accelOk = accel.begin();
+    if (board().id == BoardId::T1000E) accel.begin();
     varioSensors.begin();
     hapticStart();
   }
@@ -3177,11 +3159,10 @@ void setup() {
   // Already on at power-up: the trial says so, as switching it on would.
   varioApplied = cfg.vario;
   if (cfg.vario) varioSound.startTrial();
-  const bool motionOk = accelOk || varioSensors.motionOk();
   lastMotionMs = millis();
 
   enterStage(Stage::Radio);
-  const bool radioOk = !skipping(Stage::Radio) && radio.begin(cfg.txPower);
+  if (!skipping(Stage::Radio)) radio.begin(cfg.txPower);
   radio.setAccess(cfg.lbt, cfg.flarmOn, cfg.adslOn);
 
   // The name lives in the scan response, which has its own 31 byte budget, so
@@ -3205,8 +3186,6 @@ void setup() {
   }
   digitalWrite(board().ledGreen, LOW);
 
-  (void)radioOk;
-  (void)motionOk;
   printBanner();
 
   // Last, because it has to be talked to at once: see GnssPhase.
@@ -3219,6 +3198,7 @@ void setup() {
 // ---------------------------------------------------------------------------
 void loop() {
   watchdogFeed();
+  tuneTick();
   stageTick();
   pollGnss();
   gnssTick();
@@ -3227,11 +3207,13 @@ void loop() {
   continueReplay();
   handleButton();
   debugCommands();
+  // Before the senders: a frame that has come in is read out first, since
+  // transmitting clears it.
+  pollRadio();
   sendFanet();
   sendFlarm();
   sendAdsl();
   sendAdslLdr();
-  pollRadio();
   sendRxStatus();
   varioSensors.poll();
   sendSensorSentences();

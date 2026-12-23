@@ -4,6 +4,7 @@
 #include <InternalFileSystem.h>
 #include <bluefruit.h>
 
+#include "board.h"
 #include "byte_ring.h"
 #include "config.h"
 #include "sha256.h"
@@ -274,6 +275,19 @@ void broadcast(const JsonDocument &doc) {
     if (listening(h, s_links[h])) s_links[h].json.push(s_text, length);
 }
 
+// The settings as they are now, to every confirmed client but one: what one
+// client changes, the form of the other has to show, or its next change
+// would put the old values back.
+void sendConfigToOthers(uint16_t except) {
+  JsonDocument doc;
+  doc["r"] = "cfg";
+  cfgToJson(doc["cfg"].to<JsonObject>());
+  const size_t length = render(doc);
+  if (!length) return;
+  for (uint16_t h = 0; h < kMaxLinks; ++h)
+    if (h != except && listening(h, s_links[h])) s_links[h].json.push(s_text, length);
+}
+
 // Pushes out what is queued before the processor is reset under it.
 void flush(uint16_t handle, Link &link) {
   const uint32_t start = millis();
@@ -457,8 +471,8 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     out["v"]   = kProtocolVersion;
     out["fw"]  = FW_VERSION;
     out["mtu"] = payloadOf(handle);    // largest write the client may send
+    LiveStatus st{};
     if (s_status) {
-      LiveStatus st{};
       s_status(st);
       out["mot"]   = st.motionOk;
       out["radio"] = st.radioOk;
@@ -477,8 +491,6 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     caps.add("rx");
     caps.add("vario");
     if (s_status) {
-      LiveStatus st{};
-      s_status(st);
       if (st.hasPps) caps.add("pps");
       if (st.baro) caps.add("baro");
       if (st.haptic) caps.add("haptic");
@@ -512,8 +524,12 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
         now["r"] = "cfg";
         cfgToJson(now["cfg"].to<JsonObject>());
         sendTo(handle, link, now);
+        sendConfigToOthers(handle);
         return;
       }
+      sendTo(handle, link, out);
+      sendConfigToOthers(handle);
+      return;
     }
     sendTo(handle, link, out);
 
@@ -525,6 +541,7 @@ void handleCommand(uint16_t handle, Link &link, JsonDocument &in) {
     out["r"] = "cfg";
     cfgToJson(out["cfg"].to<JsonObject>());
     sendTo(handle, link, out);
+    sendConfigToOthers(handle);
 
   } else if (!strcmp(cmd, "status")) {
     if (s_status) {
@@ -953,8 +970,11 @@ void bleBegin(const char *devName) {
   // them instead of waiting to be asked.
   Bluefruit.Periph.setConnInterval(kIntervalMin, kIntervalMax);
 
+  // The library keeps the pointer.
+  static char model[24];
+  snprintf(model, sizeof(model), "%s Beacon", board().name);
   deviceInfo.setManufacturer("Breezedude");
-  deviceInfo.setModel("T1000-E Beacon");
+  deviceInfo.setModel(model);
   deviceInfo.begin();
 
   batteryService.begin();
