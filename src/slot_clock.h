@@ -265,10 +265,9 @@ class SlotTimer {
              uint32_t delayMs);
 
  private:
-  uint32_t second_ = 0;       // start of the second the state belongs to
+  SecondWatch second_;        // the second the state belongs to
   uint16_t offset_ = 0;       // chosen moment within it
   bool     armed_  = false;   // a moment was chosen and not yet used
-  bool     seen_   = false;
 };
 
 // ---- which ADS-L frame goes where --------------------------------------------

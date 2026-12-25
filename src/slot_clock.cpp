@@ -86,22 +86,12 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
                     uint32_t nowMs, uint32_t entropy) {
   if (!clock.synced(nowMs)) {
     armed_ = false;
-    seen_  = false;
+    second_.reset();
     return false;
   }
 
-  const uint32_t start = clock.secondStart(nowMs);
-
-  // The reference moves by a few milliseconds from report to report, so two
-  // readings belong to the same second when they are close, not when they are
-  // equal. The subtraction wraps in either direction.
-  const uint32_t apart = start - second_;
-  const bool sameSecond = seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U);
-
-  if (!sameSecond) {
+  if (second_.isNew(clock.secondStart(nowMs))) {
     const uint32_t span = uint32_t(window.end) - uint32_t(window.begin);
-    second_ = start;
-    seen_   = true;
     armed_  = true;
     offset_ = uint16_t(window.begin + (span ? entropy % span : 0U));
   }
@@ -119,7 +109,7 @@ bool SlotTimer::due(const SecondClock& clock, const Window& window,
 
 bool SlotTimer::defer(const SecondClock& clock, const Window& window,
                       uint32_t nowMs, uint32_t delayMs) {
-  if (!clock.synced(nowMs) || !seen_) return false;
+  if (!clock.synced(nowMs) || !second_.started()) return false;
   const uint32_t target = clock.msIntoSecond(nowMs) + delayMs;
   if (target >= window.deadline) return false;
   offset_ = uint16_t(target);
