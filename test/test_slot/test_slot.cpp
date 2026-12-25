@@ -1,5 +1,7 @@
 // Host tests for the UTC second estimate and the transmit slot timing.
 
+#include <initializer_list>
+
 #include <unity.h>
 
 #include "slot_clock.h"
@@ -343,84 +345,306 @@ void test_the_windows_stay_inside_their_slots() {
   // Slot 0, 400 to 800 ms.
   TEST_ASSERT_TRUE(first(kFlarmWindow) >= 400);
   TEST_ASSERT_TRUE(last(kFlarmWindow) <= 800);
-  TEST_ASSERT_TRUE(first(kAdslUpperWindow) >= 400);
-  TEST_ASSERT_TRUE(last(kAdslUpperWindow) <= 800);
+  TEST_ASSERT_TRUE(first(kFlarmAheadWindow) >= 400);
+  TEST_ASSERT_TRUE(last(kFlarmAheadWindow) <= 800);
+  TEST_ASSERT_TRUE(first(kAdslEarlyWindow) >= 400);
+  TEST_ASSERT_TRUE(last(kAdslEarlyWindow) <= 800);
 
   // Slot 1, 800 to 1200 ms.
-  TEST_ASSERT_TRUE(first(kAdslLowerWindow) >= 800);
-  TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1200);
+  TEST_ASSERT_TRUE(first(kAdslLateWindow) >= 800);
+  TEST_ASSERT_TRUE(last(kAdslLateWindow) <= 1200);
   // FLARM's slot 1 frame goes by the next second's clock.
   TEST_ASSERT_TRUE(1000 + first(kFlarmUpperWindow) >= 800);
   TEST_ASSERT_TRUE(1000 + last(kFlarmUpperWindow) <= 1200);
   // wide enough that two beacons side by side do not send at the same moment
   TEST_ASSERT_TRUE(kFlarmUpperWindow.end - kFlarmUpperWindow.begin >= 100);
+  TEST_ASSERT_TRUE(kAdslEarlyWindow.end - kAdslEarlyWindow.begin >= 75);
+  TEST_ASSERT_TRUE(kAdslLateWindow.end - kAdslLateWindow.begin >= 75);
 
   // Every ADS-L frame also has to lie inside the Direct slot, 450 to 1000 ms.
   // The low data rate channel has no other slot than that.
-  TEST_ASSERT_TRUE(first(kAdslUpperWindow) >= 450);
-  TEST_ASSERT_TRUE(last(kAdslLowerWindow) <= 1000);
+  TEST_ASSERT_TRUE(first(kAdslEarlyWindow) >= 450);
+  TEST_ASSERT_TRUE(last(kAdslLateWindow) <= 1000);
   TEST_ASSERT_TRUE(first(kAdslLdrWindow) >= 450);
   TEST_ASSERT_TRUE(last(kAdslLdrWindow) <= 1000);
+}
 
+void test_adsl_on_the_air_mirrors_at_the_change_of_slots() {
+  // What a frame takes from being due to being on the air when all goes
+  // normally: setting up, listening, and the transmit call.
+  using namespace timing;
+  constexpr int kLead = 22, kAdslAir = 5, kLdrAir = 9;
+  const auto begin = [](const Window& w) { return int(w.begin) + kLead; };
+  const auto end   = [](const Window& w, int air) { return int(w.end) + kLead + air; };
+  TEST_ASSERT_EQUAL_INT(1600, begin(kAdslEarlyWindow) + end(kAdslLateWindow, kAdslAir));
+  TEST_ASSERT_EQUAL_INT(1600, end(kAdslEarlyWindow, kAdslAir) + begin(kAdslLateWindow));
+  TEST_ASSERT_EQUAL_INT(1600, begin(kAdslLdrWindow) + end(kAdslLdrWindow, kLdrAir));
+}
+
+void test_a_frame_due_while_the_radio_is_taken_waits_for_it() {
+  // How the low data rate frame gives way to an early ADS-L frame, and a late
+  // one to it: nobody asks the timer until the radio is free again.
+  const Window& w = timing::kAdslLdrWindow;
+  SecondClock c;
+  SlotTimer t;
+  c.onReport(reportAt(0));
+  TEST_ASSERT_FALSE(t.due(c, w, kOrigin + w.begin - 1, 0));
+  TEST_ASSERT_TRUE(t.due(c, w, kOrigin + w.deadline - 1, 0));
+  c.onReport(reportAt(1));
+  TEST_ASSERT_FALSE(t.due(c, w, kOrigin + 1000 + w.begin - 1, 0));
+  TEST_ASSERT_FALSE(t.due(c, w, kOrigin + 1000 + w.deadline, 0));
+}
+
+namespace {
+
+// The order of the frames in the four kinds of second there are, by the
+// schedule itself.
+struct SecondOfFrames { const char* what; bool upper, early; };
+constexpr SecondOfFrames kSeconds[] = {
+  {"868.4 early", true, true}, {"868.2 late", false, false},
+  {"868.4 late", true, false}, {"868.2 early", false, true},
+};
+
+// Runs a schedule until its frame is the wanted one.
+void bringTo(timing::AdslSchedule& a, SecondClock& c, bool upper, bool early) {
+  for (uint32_t s = 0; s < 1000; ++s) {
+    c.onReport(reportAt(s));
+    a.follow(c, kOrigin + s * 1000 + 100);
+    if (a.upper() == upper && a.early() == early) return;
+    a.done(s * 7919u);
+  }
+  TEST_FAIL_MESSAGE("this kind of second never comes");
+}
+
+}  // namespace
+
+void test_the_frames_of_a_second_leave_each_other_room() {
+  using namespace timing;
   // One radio: a frame that was due at the end of its window has let go of it
-  // before the next window opens,
-  TEST_ASSERT_TRUE(kFlarmWindow.end + kRadioBusyMaxMs <= kAdslUpperWindow.begin);
-  TEST_ASSERT_TRUE(kAdslUpperWindow.end + kRadioBusyMaxMs <= kAdslLdrWindow.begin);
-  TEST_ASSERT_TRUE(kAdslLdrWindow.end + kRadioBusyMaxMs <= kAdslLowerWindow.begin);
-  // and one that had to wait for the channel until its deadline still leaves
-  // the next one time before its own.
-  TEST_ASSERT_TRUE(kFlarmWindow.deadline + kRadioBusyMaxMs <= kAdslUpperWindow.deadline);
-  TEST_ASSERT_TRUE(kAdslUpperWindow.deadline + kRadioBusyMaxMs <= kAdslLdrWindow.deadline);
-  TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <= kAdslLowerWindow.deadline);
-
-  // With the second known exactly only the emission's own timing counts.
-  TEST_ASSERT_TRUE(int(kAdslLowerWindowPrecise.begin) + kEmissionLeadMinMs >= 800);
-  TEST_ASSERT_TRUE(int(kAdslLowerWindowPrecise.deadline) + kEmissionEndMaxMs <= 1000);
-  TEST_ASSERT_TRUE(kAdslLdrWindow.deadline + kRadioBusyMaxMs <=
-                   kAdslLowerWindowPrecise.deadline);
-  // FLARM's second frame comes after the lower ADS-L frame, also with the
-  // wider window of a pulse clock, and leaves the radio before FANET's window
-  // of the next second opens.
-  TEST_ASSERT_TRUE(kAdslLowerWindow.end + kRadioBusyMaxMs <= 1000 + kFlarmUpperWindow.begin);
-  TEST_ASSERT_TRUE(kAdslLowerWindow.deadline + kRadioBusyMaxMs <=
-                   1000 + kFlarmUpperWindow.deadline);
-  TEST_ASSERT_TRUE(kAdslLowerWindowPrecise.deadline + kRadioBusyMaxMs <=
-                   1000 + kFlarmUpperWindow.deadline);
-  TEST_ASSERT_TRUE(kFlarmUpperWindow.end + kRadioBusyMaxMs <= kFanetWindow.begin);
-  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline + kRadioBusyMaxMs <= kFanetWindow.begin);
-  // And LoRa stays clear of all of them.
-  TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
-
+  // before the next window opens, and one that had to wait for the channel
+  // until its deadline still leaves the next one time before its own.
+  const auto roomFor = [](const Window& before, const Window& after, int afterOffset, const char* what) {
+    TEST_ASSERT_TRUE_MESSAGE(before.end + kRadioBusyMaxMs <= after.begin + afterOffset, what);
+    TEST_ASSERT_TRUE_MESSAGE(before.deadline + kRadioBusyMaxMs <= after.deadline + afterOffset, what);
+  };
   // With listening before talk a frequency rests for 100 ms after each frame
   // (airtime.h). The next frame on the same one may then have to wait, but
   // has to fit before its own deadline even when the one before went out at
-  // its latest. 868.2: FANET, FLARM in slot 0, the lower ADS-L frame, and
-  // FANET of the next second; 868.4: the upper ADS-L frame, FLARM in slot 1.
+  // its latest.
   static constexpr int kRest = 100;
-  const auto rested = [](const Window& before, const Window& after, int afterOffset) {
-    return int(before.deadline) + kEmissionEndMaxMs + kRest <= int(after.deadline) + afterOffset;
+  const auto rested = [](const Window& before, const Window& after, int afterOffset, const char* what) {
+    TEST_ASSERT_TRUE_MESSAGE(int(before.deadline) + kEmissionEndMaxMs + kRest <=
+                             int(after.deadline) + afterOffset, what);
   };
-  TEST_ASSERT_TRUE(rested(kFanetWindow, kFlarmWindow, 0));
-  TEST_ASSERT_TRUE(rested(kFlarmWindow, kAdslLowerWindow, 0));
-  TEST_ASSERT_TRUE(rested(kAdslLowerWindowPrecise, kFanetWindow, 1000));
-  TEST_ASSERT_TRUE(rested(kAdslUpperWindow, kFlarmUpperWindow, 1000));
-  TEST_ASSERT_TRUE(rested(kFlarmUpperWindow, kAdslUpperWindow, 0));
+
+  // Two windows that overlap: the later frame waits for the radio, and still
+  // gets it in time when the one before went out at its latest.
+  const auto waitsFor = [](const Window& before, const Window& after, const char* what) {
+    TEST_ASSERT_TRUE_MESSAGE(before.deadline + kRadioBusyMaxMs <= after.deadline, what);
+  };
+  // From due to back in receive for the longest FANET frame, the name.
+  static constexpr int kFanetBusyMaxMs = 60;
+
+  for (const auto& second : kSeconds) {
+    SecondClock c;
+    AdslSchedule a;
+    bringTo(a, c, second.upper, second.early);
+    const Window& flarm = a.flarmWindow();
+    const Window& adsl  = a.window();
+    const char* what = second.what;
+
+    if (second.early) {
+      roomFor(flarm, adsl, 0, what);
+      waitsFor(adsl, kAdslLdrWindow, what);
+      roomFor(kAdslLdrWindow, kFlarmUpperWindow, 1000, what);
+    } else {
+      roomFor(flarm, kAdslLdrWindow, 0, what);
+      waitsFor(kAdslLdrWindow, adsl, what);
+      roomFor(adsl, kFlarmUpperWindow, 1000, what);
+    }
+
+    // 868.2: FANET, FLARM in slot 0, the lower ADS-L frame, and FANET of the
+    // next second; 868.4: the upper ADS-L frame and FLARM in slot 1, of the
+    // second before and of this one.
+    if (second.upper) {
+      rested(kFlarmUpperWindow, adsl, 0, what);
+      rested(adsl, kFlarmUpperWindow, 1000, what);
+    } else {
+      rested(flarm, adsl, 0, what);
+      rested(adsl, kFanetWindow, 1000, what);
+    }
+
+    // LoRa stays clear of FLARM: due inside its window it is over, and the
+    // frequency has rested, before FLARM's opens; one that had to wait has let
+    // go of the radio by then and still leaves FLARM time to wait for the rest.
+    TEST_ASSERT_TRUE_MESSAGE(kFanetWindow.end + kFanetBusyMaxMs + kRest <= flarm.begin, what);
+    TEST_ASSERT_TRUE_MESSAGE(kFanetWindow.deadline + kFanetBusyMaxMs <= flarm.begin, what);
+    TEST_ASSERT_TRUE_MESSAGE(kFanetWindow.deadline + kFanetBusyMaxMs + kRest <= flarm.deadline, what);
+  }
+  // Where FLARM makes way for ADS-L on its own frequency, the rest is over
+  // within 5 ms of the ADS-L window opening, for a frame due inside its window.
+  TEST_ASSERT_TRUE(kFlarmAheadWindow.end + kEmissionEndMaxMs + kRest <= kAdslEarlyWindow.begin + 5);
+
+  // FANET cannot get in ahead of FLARM's frame of the slot before, and has
+  // time left when it has to wait for it.
+  TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline <= kFanetWindow.begin);
+  waitsFor(kFlarmUpperWindow, kFanetWindow, "FLARM slot 1, FANET");
 }
 
 // ---------------------------------------------------------------------------
-extern "C" void test_flarm_is_received_on_the_channel_of_its_slot() {
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(400));      // slot 0, 868.2
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(789));
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(790));       // slot 1, 868.4
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(999));
-  TEST_ASSERT_TRUE(timing::flarmRxUpper(320));       // a late one, 1320 ms
-  TEST_ASSERT_FALSE(timing::flarmRxUpper(350));
+//  Which ADS-L frame goes where
+// ---------------------------------------------------------------------------
+void test_adsl_changes_frequency_with_every_frame_and_swaps_one_in_four() {
+  SecondClock c;
+  timing::AdslSchedule a;
+  uint32_t random = 1;
+  bool     lastUpper = true;
+  unsigned swapsInBlock = 0, swaps[2] = {}, position[4] = {};
+  uint32_t lastSwap[2] = {0, 0};
+  bool     lastSwapUpper = false;
+
+  constexpr uint32_t kFrames = 4000;
+  for (uint32_t s = 0; s < kFrames; ++s) {
+    c.onReport(reportAt(s));
+    a.follow(c, kOrigin + s * 1000 + 100);
+    TEST_ASSERT_TRUE(a.upper() != lastUpper);
+    lastUpper = a.upper();
+
+    if (a.swapped()) {
+      ++swapsInBlock;
+      ++swaps[a.upper()];
+      ++position[s % 4];
+      // Block by block the other frequency, and neither is gone for long.
+      if (s >= 4) TEST_ASSERT_TRUE(a.upper() != lastSwapUpper);
+      if (lastSwap[a.upper()]) TEST_ASSERT_TRUE(s - lastSwap[a.upper()] <= 10);
+      lastSwapUpper = a.upper();
+      lastSwap[a.upper()] = s;
+    }
+    if (s % 4 == 3) {
+      TEST_ASSERT_EQUAL_UINT32(1, swapsInBlock);
+      swapsInBlock = 0;
+    }
+    random = random * 1103515245u + 12345u;
+    a.done(random >> 16);
+  }
+  TEST_ASSERT_EQUAL_UINT32(kFrames / 8, swaps[0]);
+  TEST_ASSERT_EQUAL_UINT32(kFrames / 8, swaps[1]);
+  // Anywhere in the block, about equally often.
+  for (unsigned p : position) TEST_ASSERT_UINT32_WITHIN(60, kFrames / 16, p);
 }
 
-void test_adsl_is_received_on_the_channel_of_its_slot() {
-  TEST_ASSERT_FALSE(timing::adslRxUpper(100));
-  TEST_ASSERT_TRUE(timing::adslRxUpper(600));        // first slot, 868.4
-  TEST_ASSERT_FALSE(timing::adslRxUpper(850));       // second slot, 868.2
+void test_adsl_keeps_its_slot_until_the_second_is_over() {
+  SecondClock c;
+  timing::AdslSchedule a;
+  bringTo(a, c, true, true);
+  // The next second again as this one: nothing went out in between.
+  const uint32_t second = kOrigin + 2000000;
+  c.onReport(second + timing::kSentenceLatencyMs);
+  a.follow(c, second + 100);
+  TEST_ASSERT_TRUE(a.upper() && a.early());
+
+  // The frame is out. Whoever asks after it still gets this second's choice.
+  a.done(0);
+  a.follow(c, second + 850);
+  TEST_ASSERT_TRUE(a.upper() && a.early());
+  // The next second has the other frequency.
+  a.follow(c, second + 1001);
+  TEST_ASSERT_FALSE(a.upper());
+}
+
+void test_adsl_without_a_frame_the_choice_stands() {
+  // On the ground a frame goes out every ten seconds only.
+  SecondClock c;
+  timing::AdslSchedule a;
+  bringTo(a, c, false, true);
+  for (uint32_t s = 1000; s < 1010; ++s) {
+    c.onReport(reportAt(s));
+    a.follow(c, kOrigin + s * 1000 + 100);
+    TEST_ASSERT_TRUE(!a.upper() && a.early());
+  }
+}
+
+void test_adsl_goes_out_once_a_second_in_the_window_of_its_slot() {
+  SecondClock c;
+  timing::AdslSchedule a;
+  SlotTimer t;
+  for (uint32_t s = 0; s < 200; ++s) {
+    c.onReport(reportAt(s));
+    unsigned fired = 0;
+    for (uint32_t ms = 60; ms < 1060; ++ms) {
+      const uint32_t now = kOrigin + s * 1000 + ms;
+      a.follow(c, now);
+      if (!t.due(c, a.window(), now, s * 7919u)) continue;
+      ++fired;
+      const Window& w = a.early() ? timing::kAdslEarlyWindow : timing::kAdslLateWindow;
+      TEST_ASSERT_TRUE(ms >= w.begin && ms < w.end);
+      a.done(s * 31u);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1, fired);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// What the receiver does in one plan, from 400 ms to 400 ms of the next second.
+struct Listened { bool slot0Upper, slot1Upper; };
+
+// Runs seconds from 0 on and checks on the way that the frequency changes at
+// 400 and 800 ms only, while a new random number is offered at every call.
+template <class Each>
+void listen(uint32_t seconds, uint32_t random, Each each) {
+  SecondClock c;
+  timing::ReceivePlan p;
+  bool last = false;
+  for (uint32_t s = 0; s < seconds; ++s) {
+    c.onReport(reportAt(s));
+    Listened heard{};
+    for (uint32_t ms = 400; ms < 1400; ++ms) {
+      random = random * 1103515245u + 12345u;
+      if (ms == 1050) c.onReport(reportAt(s + 1));
+      const bool up = p.upper(c, kOrigin + s * 1000 + ms, random >> 16);
+      if ((s > 0 || ms > 400) && up != last) TEST_ASSERT_TRUE(ms == 400 || ms == 800);
+      last = up;
+      if (ms == 400) heard.slot0Upper = up;
+      if (ms == 800) heard.slot1Upper = up;
+    }
+    each(s, heard);
+  }
+}
+
+extern "C" void test_three_slots_in_four_are_received_on_the_channel_of_flarm() {
+  // FLARM is on 868.2 in slot 0 and on 868.4 in slot 1; each slot has its own
+  // blocks of four with one on the other channel.
+  unsigned swapped[2] = {}, inBlock[2] = {}, place[2][timing::kRxSwapBlock] = {};
+  constexpr uint32_t kSeconds = 4000;
+  listen(kSeconds, 1, [&](uint32_t s, const Listened& h) {
+    const bool swap[2] = {h.slot0Upper, !h.slot1Upper};
+    for (int i = 0; i < 2; ++i) {
+      if (s % timing::kRxSwapBlock == 0) inBlock[i] = 0;
+      if (swap[i]) {
+        ++swapped[i];
+        ++inBlock[i];
+        ++place[i][s % timing::kRxSwapBlock];
+      }
+      if (s % timing::kRxSwapBlock == timing::kRxSwapBlock - 1) TEST_ASSERT_EQUAL_UINT(1, inBlock[i]);
+    }
+  });
+  for (int i = 0; i < 2; ++i) {
+    TEST_ASSERT_EQUAL_UINT(kSeconds / 4, swapped[i]);
+    // and at any place of the block, so that no rhythm comes of it
+    for (unsigned n : place[i]) TEST_ASSERT_UINT_WITHIN(kSeconds / 50, kSeconds / 16, n);
+  }
+}
+
+void test_the_two_slots_are_drawn_separately() {
+  // Seconds with both, one or none of the slots swapped.
+  unsigned both = 0, none = 0;
+  constexpr uint32_t kSeconds = 4000;
+  listen(kSeconds, 7, [&](uint32_t, const Listened& h) {
+    if (h.slot0Upper && !h.slot1Upper) ++both;
+    if (!h.slot0Upper && h.slot1Upper) ++none;
+  });
+  TEST_ASSERT_UINT_WITHIN(kSeconds / 50, kSeconds / 16, both);
+  TEST_ASSERT_UINT_WITHIN(kSeconds / 25, kSeconds * 9 / 16, none);
 }
 
 void test_latency_is_set_per_board() {
@@ -462,8 +686,15 @@ int main() {
   RUN_TEST(test_slot_never_fires_without_sync);
   RUN_TEST(test_slot_does_not_fire_twice_when_the_phase_is_corrected);
   RUN_TEST(test_the_windows_stay_inside_their_slots);
-  RUN_TEST(test_flarm_is_received_on_the_channel_of_its_slot);
-  RUN_TEST(test_adsl_is_received_on_the_channel_of_its_slot);
+  RUN_TEST(test_adsl_on_the_air_mirrors_at_the_change_of_slots);
+  RUN_TEST(test_a_frame_due_while_the_radio_is_taken_waits_for_it);
+  RUN_TEST(test_the_frames_of_a_second_leave_each_other_room);
+  RUN_TEST(test_adsl_changes_frequency_with_every_frame_and_swaps_one_in_four);
+  RUN_TEST(test_adsl_keeps_its_slot_until_the_second_is_over);
+  RUN_TEST(test_adsl_without_a_frame_the_choice_stands);
+  RUN_TEST(test_adsl_goes_out_once_a_second_in_the_window_of_its_slot);
+  RUN_TEST(test_three_slots_in_four_are_received_on_the_channel_of_flarm);
+  RUN_TEST(test_the_two_slots_are_drawn_separately);
   RUN_TEST(test_latency_is_set_per_board);
   return UNITY_END();
 }

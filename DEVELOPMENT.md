@@ -16,7 +16,7 @@ day to day use see [README.md](README.md).
 | ADS-L on the O-band low data rate channel (LDR) | packet and checksum verified on host against the spec's routine; the radio accepts the settings and transmits; **not yet received by anything** |
 | Four GNSS fixes a second (ADS-L position age) | runs on a T1000-E. In one of eight starts the receiver stayed at one a second; since then every setting waits for the receiver's answer |
 | Transmit timing | measured on a T1000-E against NTP-corrected time, see [Where the second starts](#where-the-second-starts) |
-| Receive path | implemented, one protocol at a time, off by default |
+| Receive path | implemented, FLARM and ADS-L together or FANET, off by default. Receiving the two together measured on a T1000-E, also outdoors over 650 m, not on an X1 |
 | NMEA over Bluetooth, configuration page | in use with a Chromium browser on Windows |
 | Build for SoftDevice S140 7.3.0, the one the device is delivered with | runs on hardware, installed with `firmware-full.uf2`; a factory-fresh device with `firmware.uf2` alone not yet tried |
 | Listen before talk, airtime account | host tested; runs on a T1000-E, where listening takes 10 ms a frame; the threshold is unchecked |
@@ -38,7 +38,8 @@ still to be confirmed. Until it is, treat FLARM and ADS-L as experimental.
 
 All protocols share the single transceiver, so the modem is
 switched between LoRa and 2-FSK several times a second. The same constraint
-applies to reception: only one protocol can be listened for at a time, and
+applies to reception: FLARM and ADS-L can be listened for together, FANET
+only by itself, and
 listening keeps the receiver powered continuously, so it is off unless asked
 for. FLARM alternates between V6 and V7 by default; either format can be
 selected exclusively. FLARM and ADS-L are transmitted in their time slots, see
@@ -100,6 +101,7 @@ src/
     report.h        decoded reports, shared by all three protocols
     fanet.*         FANET tracking, ground tracking, name and weather frames
     flarm.*         FLARM legacy V6 and V7 frames
+    fsk_sync.*      the sync word FLARM and ADS-L are received with, telling them apart
     ads_l.*         ADS-L (ED 2022/024/R) frames
     nmea.*          $PFLAU, $PFLAA and the weather sentence
   board.*           which board this is, its pins, external flash size
@@ -408,7 +410,7 @@ does not repeat it every second:
 | `board` | `T1000-E` or `X1` |
 | `flash` | external flash in bytes, `0` if it did not answer |
 | `addr` | the address the device has by itself, as a number; what `resetId` goes back to |
-| `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu`, `mag` and `haptic` when those parts were found. The page shows the ADS-L LDR switch only for `ldr`, the vibration switch only for `haptic` |
+| `caps` | what this build can do, for clients that want to hide the rest; `pps` on a board with a pulse line, `baro`, `imu`, `mag` and `haptic` when those parts were found. The page shows the ADS-L LDR switch only for `ldr`, the vibration switch only for `haptic`, and FLARM and ADS-L as one choice for `rxboth` |
 
 The rules that let either side grow without breaking the other: unknown
 commands get an error, unknown fields are ignored, absent fields keep their
@@ -432,7 +434,7 @@ refuse a second one while the first is in the air.
 | `online`, `fanet`, `flarm`, `adsl` | feature switches |
 | `ldr` | ADS-L on the O-band low data rate channel, independent of `adsl` |
 | `rxOn` | listen for other aircraft; off leaves the receiver idle |
-| `rxProto` | protocol to listen for: `0` FLARM, `1` FANET, `2` ADS-L |
+| `rxProto` | what to listen for: `0` FLARM and ADS-L, `1` FANET. `2` was ADS-L alone up to 0.7.0, when `0` was FLARM alone; it is taken as `0` now |
 | `adslAddr` | ADS-L device address (24 bit), `0` derives it from the FLARM identity |
 | `adslTable` | ADS-L address mapping table: `5` ICAO, `7` OGN (default), `8` FANET; with `anyAddr` also `6` FLARM |
 | `anyAddr` | testing: addresses of other manufacturers are taken as well, see below. Stored |
@@ -1495,7 +1497,7 @@ same switch as in the page's debug console, `f` steps the FLARM format through
 V6, V7, alternating and back to the configured one, and `?` lists the keys.
 Neither is stored. `g` prints the GSV sentences, and `n` pretends 4 FANET
 devices in range, then 25, then none. `v` switches receiving for the pilot on
-and steps it through FANET, ADS-L and FLARM, and `R` switches it off and on;
+and changes between FANET and FLARM with ADS-L, and `R` switches it off and on;
 neither is stored. `p` is a short press on the button, `x` switches the device
 off, `o` on again while it is charging, and `r` restarts it. Four keys bring
 about faults to see them dealt with: `1` sets the satellite receiver to one fix
@@ -1594,16 +1596,20 @@ What is sent when:
 
 | | Frequency | Due, ms into the second | Measured on the air |
 |---|---|---|---|
-| FANET | 868.2 MHz | 180 to 300, when due | 258 to 336 |
-| FLARM | 868.2 MHz | 470 to 540, every second | 486 to 568 |
-| ADS-L, upper channel | 868.4 MHz | 600 to 660, every other frame | 622 to 685 |
-| ADS-L LDR | 869.525 MHz | 710 to 775, every second | 733 to 806 |
-| ADS-L, lower channel | 868.2 MHz | 825 to 900, every other frame; 805 to 920 with a pulse-per-second clock | 856 to 911 |
-| FLARM, second slot | 868.4 MHz | 1000 to 1110, every second, keyed with the second before | 1007 to 1132 |
+| FANET | 868.2 MHz | 125 to 250, when due | 132 to 284 |
+| FLARM | 868.2 MHz | 425 to 590, every second; 425 to 505 ahead of an early ADS-L frame on 868.2 | 431 to 610 |
+| ADS-L, early | 868.4 MHz, one in four 868.2 | 640 to 715, every other second on average | 644 to 734 |
+| ADS-L, late | 868.2 MHz, one in four 868.4 | 836 to 911, in the other seconds | 843 to 940 |
+| ADS-L LDR | 869.525 MHz | 738 to 809, every second | 743 to 851 |
+| FLARM, second slot | 868.4 MHz | 1000 to 1110, every second, keyed with the second before | 1005 to 1130 |
 
 A frame is on the air some 20 ms after it is due: 9 ms to set the modem up,
 10 ms to listen, and a few more inside the transmit call. The last column is
-from a T1000-E over four minutes, in true UTC.
+from a T1000-E over ten minutes, in true UTC, with all protocols sending and
+FLARM and ADS-L being received: none of the 2524 frames was outside its slot, and
+149 of the 599 ADS-L frames were in the other one. The clock of this device ran
+12 ms ahead of UTC by that measurement, whose own error may be as large (25 ms
+round trip to the time server).
 
 The moment inside each window is random per second, so devices whose clocks
 agree do not transmit on top of each other.
@@ -1615,7 +1621,7 @@ but devices that also send FANET listen and send FLARM in slot 1 only
 is due in the first 110 ms of the next second, which is 1000 to 1110 ms of
 the slot, and is keyed with the second the slot began in, as receivers expect
 and as the FANET+ devices do (their frames were logged up to 1320 ms). Before
-1000 ms the lower ADS-L frame has the radio. In 0.6.2 the window was 972 to
+1000 ms the late ADS-L frame has the radio. In 0.6.2 the window was 972 to
 990 ms, so that the key came out right without further thought; two beacons
 side by side then sent within milliseconds of each other every second, each
 deaf to the other while sending its own, and received each other in 3 % of
@@ -1623,18 +1629,58 @@ the seconds in slot 1 against 55 % in slot 0 (issue 12). With the format set to 
 carry different formats, and which gets which is pseudo-random per second
 (`proto::flarm::alternateFormat()`). A regular pattern met receivers in step:
 the ground station listens to one slot a second, the other one the next, and
-with the formats swapping by second it only ever heard V7. FANET's window starts at
-180 ms, to leave the radio to that frame. LoRa is not slotted, but
-it occupies the radio for tens of milliseconds and is kept clear of the rest.
+with the formats swapping by second it only ever heard V7.
+
+LoRa is not slotted, but it occupies the radio for tens of milliseconds and is
+kept clear of the rest. FANET's window opens at 125 ms, when FLARM's frame of
+the slot before is either under way or given up; if it is still on the air,
+FANET waits. It has let go of the radio by 390 ms at the latest. The deadline
+of 330 ms is early on purpose: beacons that send FANET in the same second meet
+again every five seconds, and one that finds no gap by the deadline moves to
+the next second, out of step with the others. In a simulated crowd of 10
+beacons and 20 FLARM devices 11 % of the FANET frames collided with it, 20 %
+with a deadline of 380 ms; **not measured with several devices.** The interval
+between frames is counted from the start of the second. Counted from the moment
+of sending, as up to 0.7.0, a frame could only stay where it was or move later,
+and most ended up at the end of the window. On a T1000-E none of 130 frames
+started later than the window now.
+
+**ADS-L in the other slot.** ADS-L goes out once a second and changes its
+frequency with every frame (C.2.5). The slot that goes with a frequency in the
+table at the top is what SoftRF and this beacon hop by. GATAS hops in FLARM's
+order instead (`countryregulations_v2.hpp`), and the one test there is of an
+XC Tracer has it receiving ADS-L on 868.2 MHz before 800 ms (SoftRF-MB issue
+26). Up to 0.7.0 they could not hear this beacon in ADS-L at all. So one frame
+in every four is swapped into the other slot (`timing::AdslSchedule`), at a
+random place in the block and on 868.2 and 868.4 MHz in turn. In a swapped
+second with the early frame on 868.2, FLARM's frame on that frequency is due
+by 505 ms, to leave it its 100 ms of rest.
+
+The low data rate frame has the middle, around 800 ms, and the two ADS-L
+windows lie on either side of it. What mirrors at 800 ms is the time on the
+air, typically 662 to 742 ms, 760 to 840 for the low data rate frame, and 858
+to 938. The rest of slot 0 belongs to FLARM. Both ADS-L windows are 75 ms wide
+and not narrower because a beacon is deaf for some 36 ms while it sends:
+in a narrow window two beacons send at the same moment more often and miss
+each other. If the channel is busy, the backoff of 15 to 250 ms rarely leaves
+room for a second attempt in the same window.
+
+The share of a quarter is a compromise found by simulation, **not measured on
+a device**: seconds with a frame received went from 94 to 71 % for SoftRF with
+two beacons in the air and from 62 to 51 % in a crowd of 10 beacons and 20
+FLARM devices, while GATAS with two radios went from never to a frame within
+the last 10 s for 87 and 34 % of the time.
 
 Nobody hops on the low data rate channel, so the two slots mean nothing to it.
 The spec defines no time slot for it either, but describes its receivers as
 listening in the Direct slot, 450 to 1000 ms (G.2.3), so that is where the
-frame goes: into the gap the other frames leave. A frame occupies the radio
-for up to 46 ms, from setting up the modem to being back in receive. The host
-test holds the end of each window that far from the start of the next, and
-the deadline from the next one's deadline: a frame that had to wait until its
-deadline may delay the next one, which then still fits before its own.
+frame goes, in the same window every second. That window overlaps the other two
+by a little; the frame that finds the radio taken waits for it. A frame
+occupies the radio for up to 46 ms, from setting up the modem to being back in
+receive. The host test holds the end of every other window that far from the
+start of the next, and all deadlines that far from each other: a frame that
+had to wait until its deadline may delay the next one, which then still fits
+before its own.
 
 ### Where the second starts
 
@@ -1656,8 +1702,8 @@ that. A frame that cannot start before its deadline is dropped for that second
 rather than sent in the wrong slot.
 
 The X1 has a pulse line. Its rising edge is the start of the second, noted by
-an interrupt to the millisecond, and with it the lower ADS-L window grows from
-75 to 115 ms. The receiver drives it weakly: with the pull-down the firmware
+an interrupt to the millisecond. The windows are the same as without it. The
+receiver drives it weakly: with the pull-down the firmware
 first set, the line read low all the time. It is read without a pull resistor.
 The pulse is believed only while it behaves like one
 (`SecondClock::pulseState()`):
@@ -1784,11 +1830,84 @@ Both have two slots a second on two channels: FLARM 400 to 800 ms on 868.2 and
 800 to 1200 ms on 868.4, ADS-L the other way round. Devices that send FANET
 as well send FLARM only in the second slot, on 868.4 (Skytraxx 5, Oudie N,
 Maxx II, logged in SoftRF-MB issue 13), seen up to 1320 ms. Up to 0.6.0 the
-receiver stayed on 868.2 and never heard them (issue 11). It follows the
-slots now, `timing::flarmRxUpper()` and `adslRxUpper()`: 868.4 from 790 to
-1350 ms for FLARM. Tried on a T1000-E: two changes a second, all own frames
-in their slots, the ground station decodes all three protocols. Receiving a
-Skytraxx has not been tried, none was at hand.
+receiver stayed on 868.2 and never heard them (issue 11). It changes frequency
+with the slots now, at 400 and 800 ms only. Up to 0.7.0 one of the two was
+received at a time, on 868.4 from 790 to 1350 ms for FLARM and from 420 to 800
+for ADS-L.
+The change takes the radio some 15 ms (estimated, **not measured**), so a
+FLARM frame in the first 15 ms or so of either slot is missed.
+
+Tried on a T1000-E with 0.7.0 and its times: two changes a second, all own
+frames in their slots, the ground station decodes all three protocols.
+Receiving a Skytraxx has not been tried, none was at hand.
+
+Both are received at the same time. A radio looks for one sync word, and
+theirs differ, but they begin alike: the 16 bits from the third on, `56 66`,
+are the same in both (`proto/fsk_sync.h`). The receiver looks for these alone
+and takes in 58 bytes after them. The first 46 bits are the rest of the sync
+word and say which of the two it is, up to three wrong bits allowed where the
+two differ in 24; the frame behind is moved by six bits, and its checksum has
+the last word, as before.
+
+The LR1110 of a T1000-E finds frames by these 16 bits as well as by the whole
+sync word, as far as the measurements below can tell. **On the LR2021 of
+the X1 this is not verified.** The host tests start from the bits that follow.
+Sixteen bits also turn up in noise: about 1.5 times a second
+by calculation where the chip does not ask for a preamble first, each costing
+5 ms, some 1 % of the listening time. The LR2021 of the X1 is such a case, its
+preamble detector has to stay off, see the reports from an X1 above; the
+LR1110 of the T1000-E wants 8 bits of preamble.
+
+On which frequency is a second question, since in each slot FLARM is on one
+and ADS-L on the other. FLARM comes first (`timing::ReceivePlan`):
+
+| Share of the slots | 400 to 800 ms | 800 to 1400 ms |
+|---|---|---|
+| 75 % | 868.2 MHz | 868.4 MHz |
+| 25 % | 868.4 MHz | 868.2 MHz |
+
+The two columns are drawn separately. Of every four slots of one column one is
+swapped, at a random place among them, so there are at most six others between
+two swapped ones. At random, because a fixed rhythm can fall into step with a
+sender's and then never hear it. Both slots give up the same share, because
+nothing is assumed about how many FLARM devices send in one of them only.
+
+Simulated, against staying on FLARM's frequencies: share of the seconds in
+which a sender is heard, and in brackets how often it is heard within 10 s. In
+range are 20 FLARM devices, five beacons with this plan and five with 0.7.0.
+
+| Sender | FLARM's frequencies only | This plan |
+|---|---|---|
+| FLARM in slot 0 only | 36 % (99) | 27 % (96) |
+| FLARM in slot 1 only | 53 % (100) | 40 % (100) |
+| FLARM in both slots | 61 % (100) | 50 % (100) |
+| ADS-L, GATAS | 42 % (99) | 32 % (98) |
+| ADS-L, SoftRF | 4 % (26) | 35 % (100) |
+| ADS-L, beacon with 0.7.0 | 0 % (1) | 15 % (81) |
+| ADS-L, beacon with this version | 8 % (61) | 17 % (84) |
+
+The simulation takes the shared sync word to work without losses, all signals
+to be equally strong, two that overlap to be both lost, and 15 ms without
+reception after each change. The simulated numbers have **not been compared with
+devices**; what was measured is the shared sync word, with a single sender.
+
+**Measured** on a T1000-E with a test build that took turns between the shared
+bits and the whole sync words; the only sender was a beacon with 0.7.0. Outdoors
+over about 650 m, 20 minutes, median signal −92 dBm, frames recognised / decoded:
+
+| | Shared bits | Whole sync word |
+|---|---|---|
+| FLARM | 406 / 179 | 349 / 162 |
+| ADS-L | 73 / 37 | 65 / 32 |
+
+So the shared bits were no worse than the whole sync words. For FLARM a loss of
+more than about 15 % is unlikely by these numbers; ADS-L has too few frames to
+say it as closely. False captures came 0.26 times a second.
+
+**The signal of ADS-L.** The capture is as long as a FLARM frame, and behind an
+ADS-L frame it ends in noise. The chip's reading for the whole frame then is
+that of the noise, so for ADS-L the reading at the sync word is taken. Outdoors
+it agreed with the reading for FLARM from the same sender.
 
 This beacon sends FLARM in both slots since 0.6.2, see [Timing and channels](#timing-and-channels).
 
@@ -1998,7 +2117,7 @@ Rules that shape the transmit side:
 | G.1.16 | A position may be at most 500 ms old when it goes out | the receiver reports four times a second (`$PAIR050,250`), and a frame is only built from a fix younger than that. A receiver that keeps reporting once a second is reported as `gHz` 1, and frames then go out anyway, too old |
 | G.1.16 | On the ground once every 10 seconds | while walking as well; Force air lifts it |
 | G.1.17 | Uncertified devices report their accuracy rather than all zeros | HFOM = 2 x HDOP x 6 m (G.1.14) |
-| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | C.5 is written for the HDR channel; on 868.2 and 868.4 the beacon keeps to it by choice. With the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms), the frame on 868.2 MHz is on the air between 800 and 1000 ms |
+| C.5 | Traffic goes out in the Direct slot, 450 to 1000 ms | C.5 is written for the HDR channel; on 868.2 and 868.4 the beacon keeps to it by choice. With the receivers' slot convention (868.4 in 400-800 ms, 868.2 in 800-1200 ms), the frame after 800 ms is on the air before 1000 ms |
 | C.2 | Backoff after a busy channel 15 to 250 ms | ADS-L only; a frame whose backoff runs past its window is dropped for that second |
 | G.1.7-9 | The all-ones code of a field means "not available" | the largest values encode one below it (236 m/s, 61104 m, -118 m/s) |
 
@@ -2094,18 +2213,21 @@ would need protocol version 1, which Issue 1 receivers cannot read.
 - The pulse per second of the X1 is unverified: the pin, the command that
   configures it, and the interrupt have not run on a device. A pulse that
   does not check out is ignored, so the worst case is the T1000-E's timing.
-- Reception stays on one frequency and therefore misses the slot in which the
-  protocol being listened for uses the other one.
+- Reception is on one frequency at a time. FLARM and ADS-L frames on the other
+  one are missed, and those on the low data rate channel always.
+- The transmit windows and the ADS-L slot swap are measured on one T1000-E. How
+  well others receive the frames, and how many the mixed receive plan hears, is
+  simulated only. That GATAS and XC Tracer hear the swapped frames is still to
+  be shown.
 - The motion threshold for the auto-off is set conservatively and has not been
   validated in flight.
 - The I²C device at `0x7E` is unidentified.
 - Turn rate is not derived and is transmitted as zero in FLARM V7.
-- Reception handles one protocol at a time, which is a property of having one
-  radio rather than a software limitation.
-  Planned: FLARM and ADS-L at the same time. Their sync words share the 16
-  bits that start two bits into `55 99`, so the radio can synchronise on those
-  alone and the next 32 bits tell the two apart; the receiver then shifts the
-  bits into place and checks the CRC of whichever it is.
+- FANET cannot be received together with FLARM and ADS-L, which is a property of
+  having one radio rather than a software limitation.
+- Receiving FLARM and ADS-L with the 16 bits their sync words share has been
+  measured on one T1000-E with one sender, down to about −92 dBm. Several
+  senders and the X1 are still to be tried.
 - The MeshTracker X1 support has not been seen running. The first try on a
   device failed on the board detection, see
   [Telling the boards apart](#telling-the-boards-apart); whether the fix is
