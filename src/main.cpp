@@ -73,8 +73,8 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
-// ADS-L alternates between its two channels from one frame to the next.
-bool adslUpperChannel = false;
+// Which channel and slot the ADS-L frame of this second has.
+timing::AdslSchedule adslSchedule;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
@@ -1801,29 +1801,30 @@ void sendAdsl() {
   if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
 
-  // The two channels take turns, and each belongs to a different slot: the
-  // upper one to the first, the lower one to the second, which is the reverse
-  // of FLARM and what receivers that hop between them expect. A clock that
-  // runs from the pulse line can use more of the second slot.
+  // The two channels take turns, and so, less regularly, do the two slots,
+  // see timing::AdslSchedule. A clock that runs from the pulse line can use
+  // more of the second slot.
   const uint32_t now = millis();
-  const timing::Window& window =
-      adslUpperChannel         ? timing::kAdslUpperWindow
-      : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
-                               : timing::kAdslLowerWindow;
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = !adslSchedule.early() && utcClock.precise(now)
+                                     ? timing::kAdslLateWindowPrecise
+                                     : adslSchedule.window();
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleAdslMs)) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
 
-  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
-  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
+  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslSchedule.upper());
+  debugTx(adslSchedule.upper() ? (adslSchedule.early() ? "adsl-upper" : "adsl-upper-late")
+                               : (adslSchedule.early() ? "adsl-lower-early" : "adsl-lower"),
+          r, now);
   if (r == Radio::Result::Busy &&
       adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleAdslMs = millis();
   if (r == Radio::Result::Sent) flashTx();
-  adslUpperChannel = !adslUpperChannel;
+  adslSchedule.done(uint32_t(random(0x7FFFFFFF)));
 }
 
 // The same frame on the low data rate channel in the O-band. Independent of

@@ -13,7 +13,9 @@
 //  FLARM goes out in both, as dedicated FLARM devices do, its second frame
 //  after the second has ended (kFlarmUpperWindow). ADS-L goes out once a
 //  second and alternates between the two frequencies with every frame (spec
-//  C.2.5), so each second it has one of the two slots.
+//  C.2.5), so each second it has one of the two slots. One frame in four uses
+//  the slot FLARM has on that frequency instead of its own, for receivers
+//  that hop in FLARM's order, see AdslSchedule.
 //
 //  Receivers hop between the two in step with this, so a frame sent at the
 //  right frequency but in the wrong slot is simply not heard. A ground station
@@ -156,14 +158,14 @@ struct Window {
 // channel; on these two it is a choice that keeps clear of what receivers
 // following the slot convention might not expect, not a requirement.
 constexpr Window kFlarmWindow     {470, 540, 600};   // slot 0, 868.2 MHz
-constexpr Window kAdslUpperWindow {600, 660, 670};   // slot 0, 868.4 MHz
-constexpr Window kAdslLowerWindow {825, 900, 925};   // slot 1, 868.2 MHz
+constexpr Window kAdslEarlyWindow {600, 660, 670};   // slot 0
+constexpr Window kAdslLateWindow  {825, 900, 925};   // slot 1
 
 // With the second known from the pulse there is no clock error to keep clear
-// of, and the lower window can use most of what slot 1 and the Direct slot
+// of, and the late window can use most of what slot 1 and the Direct slot
 // have in common. The margins that remain are for a radio whose timing has
 // not been measured: the board with a pulse line is the X1.
-constexpr Window kAdslLowerWindowPrecise {805, 920, 945};
+constexpr Window kAdslLateWindowPrecise {805, 920, 945};
 
 // FLARM's second slot, on 868.4 MHz. Devices that also send FANET listen and
 // send there only (SoftRF-MB issue 13), so a beacon in slot 0 alone may not be
@@ -214,6 +216,19 @@ constexpr bool adslRxUpper(uint32_t msIntoSecond) {
   return msIntoSecond >= kAdslUpperFromMs && msIntoSecond < kAdslUpperUntilMs;
 }
 
+// Notices when a new UTC second has begun.
+class SecondWatch {
+ public:
+  // True on the first call in a second that starts at `start`.
+  bool isNew(uint32_t start);
+  bool started() const { return seen_; }
+  void reset() { seen_ = false; }
+
+ private:
+  uint32_t second_ = 0;
+  bool     seen_   = false;
+};
+
 // Decides, once per UTC second, when a transmission is due.
 class SlotTimer {
  public:
@@ -234,6 +249,47 @@ class SlotTimer {
   uint16_t offset_ = 0;       // chosen moment within it
   bool     armed_  = false;   // a moment was chosen and not yet used
   bool     seen_   = false;
+};
+
+// ---- which ADS-L frame goes where --------------------------------------------
+// The frequency changes with every frame. The slot that goes with it is 868.4
+// early and 868.2 late, which is what SoftRF and this beacon hop by. Others
+// hop in FLARM's order: GATAS (countryregulations_v2.hpp) and, going by the
+// one test there is, XC Tracer, which picked up ADS-L on 868.2 MHz before 800
+// ms (SoftRF-MB issue 26). To them the usual slots are never there. So one
+// frame in every kAdslSwapBlock is swapped into the other slot.
+//
+// Which of the block it is is random, so that nobody hopping in some rhythm of
+// seconds misses every one of them; the frequency that is swapped alternates
+// from block to block, so that each comes round at least every ten frames or
+// so. With blocks of five the swaps on one frequency fell into step with
+// GATAS's own cycle (simulated).
+constexpr unsigned kAdslSwapBlock = 4;
+
+class AdslSchedule {
+ public:
+  // Call before anything that asks where this second's frame goes, with the
+  // time that is then also given to SlotTimer::due(). What is chosen for a
+  // second holds until it is over.
+  void follow(const SecondClock& clock, uint32_t nowMs);
+
+  // This second's frame is through, sent or lost: choose the next one.
+  void done(uint32_t entropy);
+
+  bool upper() const { return current_.upper; }      // 868.4 MHz
+  bool early() const { return current_.early; }      // before 800 ms
+  bool swapped() const { return current_.upper != current_.early; }
+
+  const Window& window() const { return current_.early ? kAdslEarlyWindow : kAdslLateWindow; }
+
+ private:
+  struct Slot { bool upper; bool early; };
+  Slot        current_{false, false};   // this second's
+  Slot        next_{false, false};      // from the next second on
+  SecondWatch second_;
+  uint8_t     inBlock_     = 1;         // frames of the block chosen; the first is above
+  bool        swapUpper_   = true;      // the frequency this block swaps
+  bool        swappedOnce_ = false;     // and whether it has
 };
 
 }  // namespace timing

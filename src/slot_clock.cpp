@@ -70,6 +70,18 @@ uint32_t SecondClock::msIntoSecond(uint32_t nowMs) const {
 }
 
 // ---------------------------------------------------------------------------
+bool SecondWatch::isNew(uint32_t start) {
+  // The reference moves by a few milliseconds from report to report, so two
+  // readings belong to the same second when they are close, not when they are
+  // equal. The subtraction wraps in either direction.
+  const uint32_t apart = start - second_;
+  if (seen_ && (apart < 500U || apart > 0xFFFFFFFFU - 500U)) return false;
+  second_ = start;
+  seen_   = true;
+  return true;
+}
+
+// ---------------------------------------------------------------------------
 bool SlotTimer::due(const SecondClock& clock, const Window& window,
                     uint32_t nowMs, uint32_t entropy) {
   if (!clock.synced(nowMs)) {
@@ -113,6 +125,32 @@ bool SlotTimer::defer(const SecondClock& clock, const Window& window,
   offset_ = uint16_t(target);
   armed_  = true;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+void AdslSchedule::follow(const SecondClock& clock, uint32_t nowMs) {
+  if (!clock.synced(nowMs)) {
+    second_.reset();
+    return;
+  }
+  if (second_.isNew(clock.secondStart(nowMs))) current_ = next_;
+}
+
+void AdslSchedule::done(uint32_t entropy) {
+  if (inBlock_ == kAdslSwapBlock) {
+    inBlock_     = 0;
+    swapUpper_   = !swapUpper_;
+    swappedOnce_ = false;
+  }
+
+  // Every other frame of the block is on the frequency to be swapped. Each of
+  // those still to come, this one included, is as likely as the others.
+  next_.upper = !current_.upper;
+  const unsigned candidates = (kAdslSwapBlock - inBlock_ + 1) / 2;
+  const bool swap = !swappedOnce_ && next_.upper == swapUpper_ && entropy % candidates == 0;
+  if (swap) swappedOnce_ = true;
+  next_.early = next_.upper != swap;
+  ++inBlock_;
 }
 
 }  // namespace timing
