@@ -2249,10 +2249,10 @@ AircraftType adslToNmeaAircraft(uint8_t category) {
 // ---------------------------------------------------------------------------
 //  Receiving other aircraft
 // ---------------------------------------------------------------------------
-//  Only one protocol can be received at a time, because each uses a different
-//  modem and there is one radio. Reception is off unless asked for: listening
-//  keeps the receiver powered continuously and is the largest single draw on
-//  this board.
+//  FLARM and ADS-L are received together, FANET only by itself: it uses a
+//  different modem and there is one radio. Reception is off unless asked for:
+//  listening keeps the receiver powered continuously and is the largest single
+//  draw on this board.
 //
 //  Decoded aircraft are reported as the FLARM data port sentences, which is
 //  what navigation applications understand regardless of how the frame
@@ -2289,11 +2289,7 @@ Radio::Mode wantedRxMode() {
   if (!cfg.rxOn) {
     return fanetNeighbours.listening() ? Radio::Mode::Fanet : Radio::Mode::None;
   }
-  switch (cfg.rxProto) {
-    case 1:  return Radio::Mode::Fanet;
-    case 2:  return Radio::Mode::Adsl;
-    default: return Radio::Mode::Flarm;
-  }
+  return cfg.rxProto == 1 ? Radio::Mode::Fanet : Radio::Mode::FlarmAdsl;
 }
 
 // Remembers a target and reports how many are currently being tracked.
@@ -2475,7 +2471,8 @@ void pollRadio() {
   uint8_t frame[64];
   // The channel stays the same through poll(): a hop happens only above.
   const bool rxUpper = radio.rxUpper();
-  const size_t len = radio.poll(frame, sizeof(frame));
+  Radio::Mode from;
+  const size_t len = radio.poll(frame, sizeof(frame), from);
   if (len == 0) return;
   const uint32_t heardMs = millis();
 
@@ -2493,11 +2490,11 @@ void pollRadio() {
   }
   // Listening to count is not the pilot asking for traffic.
   if (!cfg.rxOn) return;
-  handleRxFrame(wanted, frame, len, radio.lastRssi());
-  debugRx(wanted, rxUpper, heardMs, radio.lastRssi());
+  handleRxFrame(from, frame, len, radio.lastRssi());
+  debugRx(from, rxUpper, heardMs, radio.lastRssi());
 }
 
-// A frame as the radio delivers it for the protocol it was listening for.
+// A frame as the radio delivers it, and the protocol it belongs to.
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi) {
   ++rxFrameCount;
   rxNote = RxNote{"short", 0};
