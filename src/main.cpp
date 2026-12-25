@@ -2292,6 +2292,8 @@ Radio::Mode wantedRxMode() {
   return cfg.rxProto == 1 ? Radio::Mode::Fanet : Radio::Mode::FlarmAdsl;
 }
 
+const char* rxProtoName() { return cfg.rxProto == 1 ? "fanet" : "flarm and adsl"; }
+
 // Remembers a target and reports how many are currently being tracked.
 unsigned noteTarget(uint32_t address) {
   const uint32_t now = millis();
@@ -2755,8 +2757,7 @@ void printBanner() {
   if (skipStage != Stage::None) {
     Serial.printf("Skipped  : %s, because the start hung there twice\r\n", stageName(skipStage));
   }
-  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : cfg.rxProto == 1 ? "fanet"
-                                    : cfg.rxProto == 2 ? "adsl" : "flarm");
+  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : rxProtoName());
   char setup[160];
   formatGnssSetup(setup, sizeof(setup));
   Serial.printf("GNSS     : %s, setup %s\r\n",
@@ -3006,17 +3007,17 @@ void debugCommands() {
         uint32_t seen = 0;
         const uint32_t start = millis();
         while (millis() - start < 2000) { seen |= radio.irqFlagsNow(); watchdogFeed(); delay(2); }
-        debugLine("irq flags while %s: polled %08lX, at the line %08lX", cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+        debugLine("irq flags while %s: polled %08lX, at the line %08lX", rxProtoName(),
                   (unsigned long)seen, (unsigned long)radio.takeIrqSeen());
         break;
       }
       case 'v':
-        // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
+        // what to receive for the pilot, until the restart: FANET, or FLARM and ADS-L
         cfg.rxOn    = true;
-        cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
+        cfg.rxProto = cfg.rxProto == 1 ? 0 : 1;
         debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed, "
                   "%lu frames, last length %u",
-                  cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  rxProtoName(),
                   (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures(),
                   (unsigned long)radio.rxDoneCount(), unsigned(radio.lastReportedLength()));
         break;
@@ -3093,7 +3094,7 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices, "
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET or FLARM with ADS-L, n = 4, 25, no FANET devices, "
                   "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:
