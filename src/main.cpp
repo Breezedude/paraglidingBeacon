@@ -1602,8 +1602,10 @@ void sendFanet() {
   // Over budget, the frame stays due and is tried again in a later second.
   if (r == Radio::Result::NoBudget) return;
 
-  if (nameDue) { lastNameMs = now; nameSent = true; }
-  else         lastTrackingMs = now;
+  // Counted from the start of the second, so that the next one is due before
+  // the window opens and its moment is picked from all of it.
+  if (nameDue) { lastNameMs = utcClock.secondStart(now); nameSent = true; }
+  else         lastTrackingMs = utcClock.secondStart(now);
   if (r == Radio::Result::Sent) flashTx();
 }
 
