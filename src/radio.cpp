@@ -501,6 +501,7 @@ size_t Radio::poll(uint8_t* buf, size_t cap, Mode& from) {
 
   const int16_t state = chip_->readFrame(shared ? capture : buf, len);
   rssi_ = int16_t(chip_->frameRssi());
+  const int16_t syncRssi = shared ? int16_t(chip_->fskSyncRssi()) : rssi_;
   chip_->clearIrq();
 
   // readData leaves the chip in standby, so listening has to be restarted for
@@ -512,5 +513,10 @@ size_t Radio::poll(uint8_t* buf, size_t cap, Mode& from) {
   proto::fsk::Kind kind;
   len = proto::fsk::split(capture, buf, kind);
   from = kind == proto::fsk::Kind::Adsl ? Mode::Adsl : Mode::Flarm;
+  // The capture is as long as a FLARM frame. Behind an ADS-L frame its last
+  // bytes are noise, and the chip's reading for the frame is that of the noise:
+  // -92 dBm for a sender that has -58 with the whole sync word (measured on a
+  // T1000-E). The reading at the sync word is not touched by what follows.
+  if (from == Mode::Adsl) rssi_ = syncRssi;
   return len;
 }
