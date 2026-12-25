@@ -1802,13 +1802,10 @@ void sendAdsl() {
   if (!gps.date.isValid() || !gps.time.isValid()) return;
 
   // The two channels take turns, and so, less regularly, do the two slots,
-  // see timing::AdslSchedule. A clock that runs from the pulse line can use
-  // more of the second slot.
+  // see timing::AdslSchedule.
   const uint32_t now = millis();
   adslSchedule.follow(utcClock, now);
-  const timing::Window& window = !adslSchedule.early() && utcClock.precise(now)
-                                     ? timing::kAdslLateWindowPrecise
-                                     : adslSchedule.window();
+  const timing::Window& window = adslSchedule.window();
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleAdslMs)) return;
 

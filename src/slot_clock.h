@@ -157,21 +157,37 @@ struct Window {
 // slot 1 only the first 200 ms are open to it. C.5 is written for the HDR
 // channel; on these two it is a choice that keeps clear of what receivers
 // following the slot convention might not expect, not a requirement.
-constexpr Window kFlarmWindow     {470, 540, 600};   // slot 0, 868.2 MHz
-constexpr Window kAdslEarlyWindow {600, 660, 670};   // slot 0
-constexpr Window kAdslLateWindow  {825, 900, 925};   // slot 1
+//
+// FLARM's slot 0, 868.2 MHz, from the moment the slot opens. It is as wide as
+// the ADS-L window after it allows: the wider, the less often two beacons send
+// at once.
+constexpr Window kFlarmWindow     {425, 590, 650};
 
-// With the second known from the pulse there is no clock error to keep clear
-// of, and the late window can use most of what slot 1 and the Direct slot
-// have in common. The margins that remain are for a radio whose timing has
-// not been measured: the board with a pulse line is the X1.
-constexpr Window kAdslLateWindowPrecise {805, 920, 945};
+// ADS-L, seen from the change of slots at 800 ms: the low data rate frame in
+// the middle, the frame on the main channels before or after it. What mirrors
+// is the time on the air, typically 662 to 742, 760 to 840 and 858 to 938 ms;
+// a frame starts some 22 ms after it is due, so the windows themselves do not.
+//
+// Either window is used on either frequency. They are 75 ms wide because a
+// beacon is deaf for some 36 ms while it sends: the narrower the window, the
+// more often two beacons send at once and miss each other. A busy channel
+// costs at least another 37 ms, so only a frame due in the first part of a
+// window gets a second attempt.
+constexpr Window kAdslEarlyWindow {640, 715, 725};   // slot 0
+constexpr Window kAdslLateWindow  {836, 911, 921};   // slot 1
+
+// ADS-L on its low data rate channel, 869.525 MHz, in every second. Nobody
+// hops there, so the two slots mean nothing to it; what binds it is the Direct
+// slot. The window overlaps both of the above by a little: whichever of the
+// two frames finds the radio taken waits for it, and the deadlines leave the
+// time for that.
+constexpr Window kAdslLdrWindow   {738, 809, 870};
 
 // FLARM's second slot, on 868.4 MHz. Devices that also send FANET listen and
 // send there only (SoftRF-MB issue 13), so a beacon in slot 0 alone may not be
 // seen by them.
 //
-// The slot runs from 800 to 1200 ms, but 800 to 971 belong to the lower ADS-L
+// The slot runs from 800 to 1200 ms, but 800 to 967 belong to the late ADS-L
 // frame. What is left is the time after the second, and this window is given
 // in the next second's terms: 0 to 110 ms there is 1000 to 1110 of the slot.
 // The frame is keyed with the second the slot began in, as receivers expect
@@ -185,15 +201,14 @@ constexpr Window kAdslLateWindowPrecise {805, 920, 945};
 // busy (issue 12, measured by its reporter).
 constexpr Window kFlarmUpperWindow{0, 110, 125};      // of the next second
 
-// ADS-L on its low data rate channel, 869.525 MHz. Nobody hops there, so the
-// two slots mean nothing to it; what binds it is the Direct slot, and the gap
-// the other frames leave. It is due once the radio is free of the upper frame
-// and is done before the lower window opens.
-constexpr Window kAdslLdrWindow   {710, 775, 810};
-
 // LoRa frames are not slotted, but they occupy the radio for some tens of
-// milliseconds, so they are kept clear of the windows above.
-constexpr Window kFanetWindow     {180, 300, 380};
+// milliseconds, so they are kept clear of the windows above. This one opens
+// when FLARM's frame of the slot before is either under way or given up. Due
+// inside the window, a frame leaves 868.2 MHz its 100 ms of rest before FLARM
+// opens. The deadline is early on purpose: beacons whose five seconds have
+// fallen into step meet again every time, and one that finds no gap by then
+// goes a second later, out of step with the others.
+constexpr Window kFanetWindow     {125, 250, 330};
 
 // ---- receiving -----------------------------------------------------------------
 // FLARM has two slots a second in Europe: 400 to 800 ms on 868.2 MHz and 800
