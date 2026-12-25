@@ -73,7 +73,8 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
-// Which channel and slot the ADS-L frame of this second has.
+// Which channel and slot the ADS-L frame of this second has, and what the
+// other frames do to make way for it.
 timing::AdslSchedule adslSchedule;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
@@ -1666,10 +1667,15 @@ void sendFlarmIn(bool upper) {
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
-  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  // In slot 0 the frame makes way for an ADS-L frame on the same frequency.
+  const uint32_t now = millis();
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = upper        ? timing::kFlarmUpperWindow
+                                 : cfg.adslOn ? adslSchedule.flarmWindow()
+                                              : timing::kFlarmWindow;
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
-  if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
+  if (!slot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
   if (!motionActive() && !idleTrackingDue(lastIdle)) return;

@@ -183,6 +183,11 @@ constexpr Window kAdslLateWindow  {836, 911, 921};   // slot 1
 // time for that.
 constexpr Window kAdslLdrWindow   {738, 809, 870};
 
+// FLARM's slot 0 frame in a second whose ADS-L frame goes out early on the
+// same frequency, 868.2 MHz: over earlier, so that the frequency has had
+// its 100 ms of rest (airtime.h) by the time the ADS-L window opens.
+constexpr Window kFlarmAheadWindow{425, 505, 580};
+
 // FLARM's second slot, on 868.4 MHz. Devices that also send FANET listen and
 // send there only (SoftRF-MB issue 13), so a beacon in slot 0 alone may not be
 // seen by them.
@@ -285,7 +290,7 @@ class AdslSchedule {
  public:
   // Call before anything that asks where this second's frame goes, with the
   // time that is then also given to SlotTimer::due(). What is chosen for a
-  // second holds until it is over.
+  // second holds until it is over, for the frames that make way as well.
   void follow(const SecondClock& clock, uint32_t nowMs);
 
   // This second's frame is through, sent or lost: choose the next one.
@@ -296,6 +301,9 @@ class AdslSchedule {
   bool swapped() const { return current_.upper != current_.early; }
 
   const Window& window() const { return current_.early ? kAdslEarlyWindow : kAdslLateWindow; }
+  const Window& flarmWindow() const {
+    return current_.early && !current_.upper ? kFlarmAheadWindow : kFlarmWindow;
+  }
 
  private:
   struct Slot { bool upper; bool early; };
