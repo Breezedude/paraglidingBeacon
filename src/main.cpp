@@ -77,6 +77,9 @@ timing::SlotTimer   ldrSlot;
 // other frames do to make way for it.
 timing::AdslSchedule adslSchedule;
 
+// Which channel FLARM and ADS-L are listened for on.
+timing::ReceivePlan receivePlan;
+
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
 uint32_t lastIdleFlarmUpperMs = 0;
@@ -2440,12 +2443,13 @@ void debugRx(Radio::Mode mode, bool upper, uint32_t heardMs, int16_t rssi) {
 
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
-  // FLARM and ADS-L are received on the channel of the slot that is on. Without
-  // the time there is nothing to decode a FLARM frame with anyway.
-  if (utcClock.synced(millis())) {
-    const uint32_t ms = utcClock.msIntoSecond(millis());
-    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl ? timing::adslRxUpper(ms)
-                                                            : timing::flarmRxUpper(ms));
+  // FLARM and ADS-L change channel with the slots. Without the time there is
+  // nothing to decode a FLARM frame with anyway.
+  const uint32_t now = millis();
+  const bool slotted = radio.listening() != Radio::Mode::None &&
+                       radio.listening() != Radio::Mode::Fanet;
+  if (slotted && utcClock.synced(now)) {
+    radio.setRxUpper(receivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF))));
   }
 #if BENCH_KEYS
   // Each pretended device sends every ten seconds, and is only heard while

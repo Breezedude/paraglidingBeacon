@@ -143,4 +143,25 @@ void AdslSchedule::done(uint32_t entropy) {
   ++inBlock_;
 }
 
+// ---------------------------------------------------------------------------
+bool ReceivePlan::upper(const SecondClock& clock, uint32_t nowMs, uint32_t entropy) {
+  const uint32_t ms    = clock.msIntoSecond(nowMs);
+  const bool     slot0 = rxInSlot0(ms);
+  // Slot 1 runs on into the next second and still belongs to the one before.
+  const uint32_t start = nowMs - ms - (ms < kRxSlot0FromMs ? 1000U : 0U);
+
+  Slot& slot = slots_[slot0 ? 0 : 1];
+  if (slot.watch.isNew(start)) {
+    if (slot.inBlock == kRxSwapBlock) {
+      slot.inBlock     = 0;
+      slot.swappedOnce = false;
+    }
+    // Each slot still to come in the block is as likely as the others.
+    slot.swap = !slot.swappedOnce && entropy % (kRxSwapBlock - slot.inBlock) == 0;
+    slot.swappedOnce |= slot.swap;
+    ++slot.inBlock;
+  }
+  return slot0 == slot.swap;
+}
+
 }  // namespace timing
