@@ -1849,6 +1849,21 @@ word and say which of the two it is, up to three wrong bits allowed where the
 two differ in 24; the frame behind is moved by six bits, and its checksum has
 the last word, as before.
 
+The method is Pawel Jalocha's, from his OGN-Tracker
+([22bc09d](https://github.com/pjalocha/ogn-tracker/commit/22bc09d),
+[9e0d291](https://github.com/pjalocha/ogn-tracker/commit/9e0d291)). Moshe
+Braner adopted it in SoftRF MB172
+([a0e5e96](https://github.com/moshe-braner/SoftRF/commit/a0e5e96)). The
+implementation here is a separate one and differs from both in two points:
+
+- It compares the bits as they were on the air, all 46 that are left of the
+  sync word; the other two decode the Manchester code first. Noise is dropped
+  before anything is decoded, and the frame goes on to the same decoders as one
+  received with the whole sync word.
+- It accepts up to 3 wrong bits of the 46. OGN-Tracker accepts 1 of 23 decoded
+  bits, SoftRF MB172 none in the 16 it checks. Why 3 are safe is worked out at
+  `kMaxTailErrors` in `proto/fsk_sync.h`.
+
 The LR1110 of a T1000-E finds frames by these 16 bits as well as by the whole
 sync word, as far as the measurements below can tell. **On the LR2021 of
 the X1 this is not verified.** The host tests start from the bits that follow.

@@ -5,8 +5,8 @@
 //  Both use the same modulation, and a radio looks for one sync word at a
 //  time. Written out in bits, theirs begin alike:
 //
-//    FLARM  55 99 A5 ..   01 0101011001100110 0101 ...
-//    ADS-L  55 99 95 ..   01 0101011001100110 1010 ...
+//    FLARM  55 99 A5 ..   01 0101011001100110 1001 ...
+//    ADS-L  55 99 95 ..   01 0101011001100110 0101 ...
 //                            `---- 56 66 ---'
 //
 //  The 16 bits from the third on are what the receiver is told to look for.
@@ -17,6 +17,9 @@
 //  Sixteen bits are few: noise matches them about once in 65536 bits, which
 //  at 100 kbit/s is every 0.7 s where the chip does not ask for a preamble
 //  first. Such a capture is dropped here; it costs the receiver some 5 ms.
+//
+//  The method is Pawel Jalocha's, from his OGN-Tracker. See "Receiving FLARM
+//  and ADS-L" in DEVELOPMENT.md.
 // ===========================================================================
 
 #include <cstddef>
@@ -52,7 +55,11 @@ inline constexpr std::size_t kTailBits =
 inline constexpr std::size_t kCaptureBytes = (kTailBits + 8 * kFlarmAirBytes + 7) / 8;
 
 // Wrong bits accepted in the rest of the sync word. The two differ in 24 of
-// its 46 bits, and the checksum of the frame has the last word.
+// its 46 bits: with up to 3 wrong a capture is still at least 21 bits away
+// from the other one, so it cannot be taken for both. Of 2^46 patterns 16262
+// lie that close to a sync word, so noise passes for one of the two about once
+// in 2 billion captures (calculated). The checksum of the frame has the last
+// word.
 inline constexpr unsigned kMaxTailErrors = 3;
 
 enum class Kind : uint8_t { None, Flarm, Adsl };
