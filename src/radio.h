@@ -18,7 +18,8 @@
 
 class Radio {
  public:
-  enum class Mode : uint8_t { None, Fanet, Flarm, Adsl, AdslLdr };
+  // FlarmAdsl is for receiving only: both at once, on one channel at a time.
+  enum class Mode : uint8_t { None, Fanet, Flarm, Adsl, AdslLdr, FlarmAdsl };
 
   // What became of a frame.
   enum class Result : uint8_t {
@@ -62,10 +63,11 @@ class Radio {
   uint32_t retryDelayMs() const { return retryMs_; }
 
   // ---- receive ----------------------------------------------------------
-  // Selects the protocol to listen for. Mode::None leaves the radio idle,
+  // Selects what to listen for: Mode::Fanet, or Mode::FlarmAdsl for those two
+  // together. Mode::None leaves the radio idle,
   // which is what keeps the current draw down when reception is switched off.
   bool listen(Mode mode);
-  // The channel to receive the slotted protocols on, see timing::flarmRxUpper.
+  // The channel to receive the slotted protocols on, see timing::ReceivePlan.
   // Takes effect at once while receiving.
   void setRxUpper(bool upper);
   // The channel FLARM and ADS-L are listened for on right now: 868.4 MHz
@@ -73,8 +75,9 @@ class Radio {
   bool rxUpper() const { return rxUpper_; }
   Mode listening() const { return rxMode_; }
 
-  // Returns the length of a frame that arrived since the last call, or 0.
-  size_t poll(uint8_t* buf, size_t cap);
+  // Returns the length of a frame that arrived since the last call, or 0, and
+  // in `from` which protocol it is: Fanet, Flarm or Adsl.
+  size_t poll(uint8_t* buf, size_t cap, Mode& from);
   int16_t lastRssi() const { return rssi_; }
 
   // Puts the chip into its lowest power state and lets go of the bus, for

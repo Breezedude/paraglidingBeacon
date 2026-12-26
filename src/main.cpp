@@ -73,8 +73,12 @@ timing::SlotTimer   flarmUpperSlot;
 timing::SlotTimer   adslSlot;
 timing::SlotTimer   ldrSlot;
 
-// ADS-L alternates between its two channels from one frame to the next.
-bool adslUpperChannel = false;
+// Which channel and slot the ADS-L frame of this second has, and what the
+// other frames do to make way for it.
+timing::AdslSchedule adslSchedule;
+
+// Which channel FLARM and ADS-L are listened for on.
+timing::ReceivePlan receivePlan;
 
 // Last idle (no-motion) tracking emission per protocol; see idleTrackingDue().
 uint32_t lastIdleFlarmMs = 0;
@@ -1601,8 +1605,10 @@ void sendFanet() {
   // Over budget, the frame stays due and is tried again in a later second.
   if (r == Radio::Result::NoBudget) return;
 
-  if (nameDue) { lastNameMs = now; nameSent = true; }
-  else         lastTrackingMs = now;
+  // Counted from the start of the second, so that the next one is due before
+  // the window opens and its moment is picked from all of it.
+  if (nameDue) { lastNameMs = utcClock.secondStart(now); nameSent = true; }
+  else         lastTrackingMs = utcClock.secondStart(now);
   if (r == Radio::Result::Sent) flashTx();
 }
 
@@ -1666,10 +1672,15 @@ void sendFlarmIn(bool upper) {
 
   // Once per second in each slot, at a random moment inside it. Receivers are
   // on each frequency only for that part of the second.
-  const timing::Window& window = upper ? timing::kFlarmUpperWindow : timing::kFlarmWindow;
+  // In slot 0 the frame makes way for an ADS-L frame on the same frequency.
+  const uint32_t now = millis();
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = upper        ? timing::kFlarmUpperWindow
+                                 : cfg.adslOn ? adslSchedule.flarmWindow()
+                                              : timing::kFlarmWindow;
   timing::SlotTimer& slot = upper ? flarmUpperSlot : flarmSlot;
   uint32_t& lastIdle = upper ? lastIdleFlarmUpperMs : lastIdleFlarmMs;
-  if (!slot.due(utcClock, window, millis(), uint32_t(random(0x7FFFFFFF)))) return;
+  if (!slot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
 
   // Full cadence while moving; one frame every ten seconds while lying still.
   if (!motionActive() && !idleTrackingDue(lastIdle)) return;
@@ -1801,29 +1812,27 @@ void sendAdsl() {
   if (!cfg.adslOn || !radio.ready() || !haveFix()) return;
   if (!gps.date.isValid() || !gps.time.isValid()) return;
 
-  // The two channels take turns, and each belongs to a different slot: the
-  // upper one to the first, the lower one to the second, which is the reverse
-  // of FLARM and what receivers that hop between them expect. A clock that
-  // runs from the pulse line can use more of the second slot.
+  // The two channels take turns, and so, less regularly, do the two slots,
+  // see timing::AdslSchedule.
   const uint32_t now = millis();
-  const timing::Window& window =
-      adslUpperChannel         ? timing::kAdslUpperWindow
-      : utcClock.precise(now)  ? timing::kAdslLowerWindowPrecise
-                               : timing::kAdslLowerWindow;
+  adslSchedule.follow(utcClock, now);
+  const timing::Window& window = adslSchedule.window();
   if (!adslSlot.due(utcClock, window, now, uint32_t(random(0x7FFFFFFF)))) return;
   if (!adslDue(lastIdleAdslMs)) return;
 
   uint8_t frame[proto::ads_l::kFrameBytes];
   buildAdslFrame(frame);
 
-  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslUpperChannel);
-  debugTx(adslUpperChannel ? "adsl-upper" : "adsl-lower", r, now);
+  const Radio::Result r = radio.sendAdsl(frame, sizeof(frame), adslSchedule.upper());
+  debugTx(adslSchedule.upper() ? (adslSchedule.early() ? "adsl-upper" : "adsl-upper-late")
+                               : (adslSchedule.early() ? "adsl-lower-early" : "adsl-lower"),
+          r, now);
   if (r == Radio::Result::Busy &&
       adslSlot.defer(utcClock, window, millis(), radio.retryDelayMs())) return;
 
   lastIdleAdslMs = millis();
   if (r == Radio::Result::Sent) flashTx();
-  adslUpperChannel = !adslUpperChannel;
+  adslSchedule.done(uint32_t(random(0x7FFFFFFF)));
 }
 
 // The same frame on the low data rate channel in the O-band. Independent of
@@ -2240,10 +2249,10 @@ AircraftType adslToNmeaAircraft(uint8_t category) {
 // ---------------------------------------------------------------------------
 //  Receiving other aircraft
 // ---------------------------------------------------------------------------
-//  Only one protocol can be received at a time, because each uses a different
-//  modem and there is one radio. Reception is off unless asked for: listening
-//  keeps the receiver powered continuously and is the largest single draw on
-//  this board.
+//  FLARM and ADS-L are received together, FANET only by itself: it uses a
+//  different modem and there is one radio. Reception is off unless asked for:
+//  listening keeps the receiver powered continuously and is the largest single
+//  draw on this board.
 //
 //  Decoded aircraft are reported as the FLARM data port sentences, which is
 //  what navigation applications understand regardless of how the frame
@@ -2280,12 +2289,10 @@ Radio::Mode wantedRxMode() {
   if (!cfg.rxOn) {
     return fanetNeighbours.listening() ? Radio::Mode::Fanet : Radio::Mode::None;
   }
-  switch (cfg.rxProto) {
-    case 1:  return Radio::Mode::Fanet;
-    case 2:  return Radio::Mode::Adsl;
-    default: return Radio::Mode::Flarm;
-  }
+  return cfg.rxProto == 1 ? Radio::Mode::Fanet : Radio::Mode::FlarmAdsl;
 }
+
+const char* rxProtoName() { return cfg.rxProto == 1 ? "fanet" : "flarm and adsl"; }
 
 // Remembers a target and reports how many are currently being tracked.
 unsigned noteTarget(uint32_t address) {
@@ -2434,12 +2441,13 @@ void debugRx(Radio::Mode mode, bool upper, uint32_t heardMs, int16_t rssi) {
 
 void pollRadio() {
   fanetNeighbours.tick(millis(), countingNeighbours(), radio.loadPercent());
-  // FLARM and ADS-L are received on the channel of the slot that is on. Without
-  // the time there is nothing to decode a FLARM frame with anyway.
-  if (utcClock.synced(millis())) {
-    const uint32_t ms = utcClock.msIntoSecond(millis());
-    radio.setRxUpper(radio.listening() == Radio::Mode::Adsl ? timing::adslRxUpper(ms)
-                                                            : timing::flarmRxUpper(ms));
+  // FLARM and ADS-L change channel with the slots. Without the time there is
+  // nothing to decode a FLARM frame with anyway.
+  const uint32_t now = millis();
+  const bool slotted = radio.listening() != Radio::Mode::None &&
+                       radio.listening() != Radio::Mode::Fanet;
+  if (slotted && utcClock.synced(now)) {
+    radio.setRxUpper(receivePlan.upper(utcClock, now, uint32_t(random(0x7FFFFFFF))));
   }
 #if BENCH_KEYS
   // Each pretended device sends every ten seconds, and is only heard while
@@ -2465,7 +2473,8 @@ void pollRadio() {
   uint8_t frame[64];
   // The channel stays the same through poll(): a hop happens only above.
   const bool rxUpper = radio.rxUpper();
-  const size_t len = radio.poll(frame, sizeof(frame));
+  Radio::Mode from;
+  const size_t len = radio.poll(frame, sizeof(frame), from);
   if (len == 0) return;
   const uint32_t heardMs = millis();
 
@@ -2483,11 +2492,11 @@ void pollRadio() {
   }
   // Listening to count is not the pilot asking for traffic.
   if (!cfg.rxOn) return;
-  handleRxFrame(wanted, frame, len, radio.lastRssi());
-  debugRx(wanted, rxUpper, heardMs, radio.lastRssi());
+  handleRxFrame(from, frame, len, radio.lastRssi());
+  debugRx(from, rxUpper, heardMs, radio.lastRssi());
 }
 
-// A frame as the radio delivers it for the protocol it was listening for.
+// A frame as the radio delivers it, and the protocol it belongs to.
 void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t rssi) {
   ++rxFrameCount;
   rxNote = RxNote{"short", 0};
@@ -2748,8 +2757,7 @@ void printBanner() {
   if (skipStage != Stage::None) {
     Serial.printf("Skipped  : %s, because the start hung there twice\r\n", stageName(skipStage));
   }
-  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : cfg.rxProto == 1 ? "fanet"
-                                    : cfg.rxProto == 2 ? "adsl" : "flarm");
+  Serial.printf("Receive  : %s\r\n", !cfg.rxOn ? "off" : rxProtoName());
   char setup[160];
   formatGnssSetup(setup, sizeof(setup));
   Serial.printf("GNSS     : %s, setup %s\r\n",
@@ -2999,17 +3007,17 @@ void debugCommands() {
         uint32_t seen = 0;
         const uint32_t start = millis();
         while (millis() - start < 2000) { seen |= radio.irqFlagsNow(); watchdogFeed(); delay(2); }
-        debugLine("irq flags while %s: polled %08lX, at the line %08lX", cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+        debugLine("irq flags while %s: polled %08lX, at the line %08lX", rxProtoName(),
                   (unsigned long)seen, (unsigned long)radio.takeIrqSeen());
         break;
       }
       case 'v':
-        // what to receive for the pilot, until the restart: FANET, ADS-L, FLARM
+        // what to receive for the pilot, until the restart: FANET, or FLARM and ADS-L
         cfg.rxOn    = true;
-        cfg.rxProto = uint8_t(cfg.rxProto == 1 ? 2 : cfg.rxProto == 2 ? 0 : 1);
+        cfg.rxProto = cfg.rxProto == 1 ? 0 : 1;
         debugLine("receiving %s, %lu channel changes so far, %lu receive starts failed, "
                   "%lu frames, last length %u",
-                  cfg.rxProto == 1 ? "fanet" : cfg.rxProto == 2 ? "adsl" : "flarm",
+                  rxProtoName(),
                   (unsigned long)radio.rxHops(), (unsigned long)radio.rxStartFailures(),
                   (unsigned long)radio.rxDoneCount(), unsigned(radio.lastReportedLength()));
         break;
@@ -3086,7 +3094,7 @@ void debugCommands() {
         enterStage(Stage::Sensors);
         for (;;) {}
       case '?':
-        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET, ADS-L, FLARM, n = 4, 25, no FANET devices, "
+        debugLine("keys: a = transmit as if flying, f = next FLARM format, t = test traffic, g = GSV, R = receive on/off, v = receive FANET or FLARM with ADS-L, n = 4, 25, no FANET devices, "
                   "p = press the button, P = hold it 5 s, x = off, r = restart, 1 = receiver at 1 Hz, c = GPS alone, d = deaf, h = hang");
         break;
       default:

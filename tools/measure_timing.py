@@ -86,6 +86,8 @@ SLOTS = {
     "flarm7-upper": (800, 1200),
     "adsl-upper": (450, 800),
     "adsl-lower": (800, 1000),
+    "adsl-lower-early": (450, 800),  # swapped, see AdslSchedule
+    "adsl-upper-late":  (800, 1000),
     "adsl-ldr":   (450, 1000),
     "fanet":      (0, 1000),
 }
