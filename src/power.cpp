@@ -241,6 +241,7 @@ void shutDownBoard() {
   HwPWM2.stop();
   holdWithPull(PIN_BUZZER, false);
   holdWithPull(board().buzzerEnable, false);
+  setGreen(false);   // lets go of its PWM unit, if it holds one
   holdWithPull(board().ledGreen, false);
   holdWithPull(board().ledRed, false);
   holdWithPull(board().ledBlue, false);
@@ -378,13 +379,13 @@ bool wakeGesture() {
     const uint8_t to   = uint8_t(uint32_t(i + 1) * 255 / 3);
     if (!fadeGreen(from, to, hold / 3, true)) {
       toneOff();
-      digitalWrite(board().ledGreen, LOW);
+      setGreen(false);
       digitalWrite(board().ledRed, LOW);
       return false;
     }
   }
   toneOff();
-  digitalWrite(board().ledGreen, HIGH);
+  setGreen(true);
   wakeConfirmed = true;
   return true;
 }

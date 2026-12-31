@@ -32,6 +32,7 @@ const Board kT1000E = {
     /* ledRed       */ 3,    // P0.03
     /* ledGreen     */ 24,   // P0.24
     /* ledBlue      */ kNoPin,
+    /* amberGreen   */ 255,
     /* flashPower   */ 45,   // P1.13
     /* rtcPower     */ kNoPin,
     kCurveT1000E,
@@ -59,6 +60,10 @@ const Board kX1 = {
     /* ledRed       */ 3,
     /* ledGreen     */ 24,
     /* ledBlue      */ 28,   // P0.28
+    // Its green LED outshines the red one: both at full read as plain green.
+    // Set on a device by eye (issue 15): green at 10 % beside red reads
+    // yellow, 3 % orange, 30 % and above green.
+    /* amberGreen   */ 26,
     /* flashPower   */ 15,   // P0.15: the T1000-E's GNSS wake line
     /* rtcPower     */ 9,    // P0.09, an NFC pin unless the UICR says otherwise
     kCurveX1,

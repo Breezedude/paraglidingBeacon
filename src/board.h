@@ -86,6 +86,8 @@ struct Board {
   uint8_t ledRed;
   uint8_t ledGreen;
   uint8_t ledBlue;
+  // Green level, 0 to 255, beside full red for amber. 255 drives both at full.
+  uint8_t amberGreen;
   uint8_t flashPower;
   uint8_t rtcPower;           // separate RTC chip, unused
 

@@ -245,7 +245,7 @@ the only published pin list. Its pins as used here:
 | I²C SDA / SCL | P1.15 / P1.14 | GNSS RST / RESETB |
 | Sensor supply | P1.07 | same |
 | Haptic driver enable (DRV2605) | P1.05 | buzzer enable |
-| LEDs red / green / blue | P0.03 / P0.24 / P0.28 | red and green the same; blue for Bluetooth |
+| LEDs red / green / blue | P0.03 / P0.24 / P0.28 | red and green the same; blue for Bluetooth. Green outshines red, so for amber it runs at 10 % through a PWM unit of its own (`amberGreen`, set by eye on a device, issue 15) |
 | Charger CHG / DONE, open drain, low active | P1.03 / P1.04 | |
 | USB present | P0.05 | |
 | Flash supply | P0.15 | GNSS RINT |

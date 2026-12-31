@@ -790,11 +790,11 @@ void setup() {
   bleSetForceAirCb(onForceAir);
 
   if (!wakeConfirmed) {
-    digitalWrite(board().ledGreen, HIGH);
+    setGreen(true);
     feel(haptic::Effect::On);
     melodyOn();
   }
-  digitalWrite(board().ledGreen, LOW);
+  setGreen(false);
 
   printBanner();
 

@@ -21,10 +21,46 @@ bool buttonPressed() {
 }
 
 // ---------------------------------------------------------------------------
+//  Green LED
+// ---------------------------------------------------------------------------
+//  Amber is red and green together. On a board whose green outshines its red
+//  (board().amberGreen below 255, the X1) green is dimmed for it by a PWM unit
+//  of its own; the buzzer has another. While that unit holds the pin,
+//  digitalWrite() does nothing, so every other use of the green LED goes
+//  through setGreen(), which hands the pin back first.
+namespace {
+constexpr uint32_t kLedPwmToken = 0x1ED0A3B0;
+bool greenOnPwm = false;
+}  // namespace
+
+void setGreen(bool on) {
+  if (greenOnPwm) {
+    HwPWM1.removePin(board().ledGreen);
+    HwPWM1.stop();
+    greenOnPwm = false;
+  }
+  digitalWrite(board().ledGreen, on ? HIGH : LOW);
+}
+
+// Green as the part of amber: dimmed where the board needs it.
+void setGreenAmber(bool on) {
+  const uint8_t level = board().amberGreen;
+  if (!on || level >= 255) { setGreen(on); return; }
+  if (greenOnPwm) return;   // already lit at the amber level
+  if (!HwPWM1.isOwner(kLedPwmToken) && !HwPWM1.takeOwnership(kLedPwmToken)) {
+    setGreen(true);         // unit taken: amber at full rather than nothing
+    return;
+  }
+  HwPWM1.addPin(board().ledGreen);
+  HwPWM1.writePin(board().ledGreen, level);
+  greenOnPwm = true;
+}
+
+// ---------------------------------------------------------------------------
 //  LED effects
 // ---------------------------------------------------------------------------
-//  Software PWM at roughly 260 Hz. The hardware PWM block belongs to the
-//  buzzer, and this way the LED stays a plain output afterwards.
+//  Software PWM at roughly 260 Hz, so that the LED stays a plain output
+//  afterwards.
 //  Returns false if `requireButton` is set and the button was released early.
 bool fadeGreen(uint8_t from, uint8_t to, uint16_t ms, bool requireButton) {
   const uint32_t start = millis();
@@ -37,8 +73,8 @@ bool fadeGreen(uint8_t from, uint8_t to, uint16_t ms, bool requireButton) {
     duty = constrain(duty, 0, 255);
 
     digitalWrite(board().ledRed, ((elapsed % 160) < 40) ? HIGH : LOW);
-    if (duty)       { digitalWrite(board().ledGreen, HIGH); delayMicroseconds(duty * 15); }
-    if (duty < 255) { digitalWrite(board().ledGreen, LOW);  delayMicroseconds((255 - duty) * 15); }
+    if (duty)       { setGreen(true);  delayMicroseconds(duty * 15); }
+    if (duty < 255) { setGreen(false); delayMicroseconds((255 - duty) * 15); }
   }
   digitalWrite(board().ledRed, LOW);
   return true;
@@ -113,7 +149,7 @@ void shutdownIndication() {
     fadeGreen(from, to, spans[i], false);
   }
   toneOff();
-  digitalWrite(board().ledGreen, LOW);
+  setGreen(false);
   digitalWrite(board().ledRed, LOW);
 }
 
@@ -130,7 +166,7 @@ void updateMainLeds() {
   static uint32_t lostSinceMs   = 0;
 
   if (shuttingDown) {
-    digitalWrite(board().ledGreen, LOW);
+    setGreen(false);
     digitalWrite(board().ledRed, LOW);
     return;
   }
@@ -141,7 +177,7 @@ void updateMainLeds() {
   // only thing the device needs from the user at that moment.
   if (bleAuthPending()) {
     const bool on = (now % 400) < 200;
-    digitalWrite(board().ledGreen, on ? HIGH : LOW);
+    setGreen(on);
     digitalWrite(board().ledRed,   on ? LOW : HIGH);
     return;
   }
@@ -181,7 +217,7 @@ void updateMainLeds() {
 
     uint8_t satellites = satsInView();
     if (satellites > 12) satellites = 12;
-    if (satellites == 0) { digitalWrite(board().ledGreen, HIGH); return; }
+    if (satellites == 0) { setGreenAmber(true); return; }
 
     // Against amber a green blink would be invisible, so the count shows as
     // short dark gaps instead. Both colours go out for a gap: with only the
@@ -189,11 +225,11 @@ void updateMainLeds() {
     const uint8_t pulses = uint8_t(satellites * 2);
     if (step < pulses) {
       const bool gap = (step % 2) == 0;
-      digitalWrite(board().ledGreen, gap ? LOW : HIGH);
+      setGreenAmber(!gap);
       if (gap) digitalWrite(board().ledRed, LOW);
       if (now - phaseMs >= (gap ? 110u : 190u)) { phaseMs = now; ++step; }
     } else {
-      digitalWrite(board().ledGreen, HIGH);
+      setGreenAmber(true);
       if (now - phaseMs >= 1500u) { phaseMs = now; step = 0; }
     }
     return;
@@ -206,7 +242,7 @@ void updateMainLeds() {
   // idle transmissions.
   const bool txGlow   = txFlashMs && (now - txFlashMs) < 150;
   const bool idleBeat = !motionActive() && ((now % 1000) < 25);
-  digitalWrite(board().ledGreen, (txGlow || idleBeat) ? HIGH : LOW);
+  setGreen(txGlow || idleBeat);
 }
 
 // The X1's blue LED says what Bluetooth is doing: a client waiting for the
@@ -223,7 +259,7 @@ void updateBlueLed() {
     else if (bleConnected()) on = ((now + 500) % 1000) < 40;
   }
   if (on) {
-    digitalWrite(board().ledGreen, LOW);
+    setGreen(false);
     digitalWrite(board().ledRed, LOW);
   }
   digitalWrite(pin, on ? HIGH : LOW);

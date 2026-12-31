@@ -124,6 +124,8 @@ void chargingIdle(bool announce);
 extern bool shuttingDown;
 extern bool varioApplied;
 bool buttonPressed();
+void setGreen(bool on);
+void setGreenAmber(bool on);
 bool fadeGreen(uint8_t from, uint8_t to, uint16_t ms, bool requireButton);
 void melodyFix();
 void melodyFixLost();
