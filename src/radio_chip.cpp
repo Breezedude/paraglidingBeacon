@@ -19,6 +19,10 @@ class Lr2021Modem : public LR2021 {
   int16_t usePacketType(uint8_t type) {
     return SPIcommand(RADIOLIB_LR2021_CMD_SET_PACKET_TYPE, true, &type, 1);
   }
+  // The library has this, but keeps it private.
+  int16_t emptyRxFifo() {
+    return SPIcommand(RADIOLIB_LR2021_CMD_CLEAR_RX_FIFO, true, nullptr, 0);
+  }
   // GFSK packet parameters with the preamble detector off, which the library
   // does not offer. Fixed length, no address filter, no CRC, no whitening.
   int16_t fskFixedNoPreambleDetect(uint16_t preambleBits, uint8_t payloadBytes) {
@@ -48,6 +52,9 @@ struct Lr1110Traits {
   // through whatever leaks across it: enough for a bench test next to a ground
   // station, and a fraction of the range everywhere else.
   static void beforeBegin(Modem &) {}
+
+  // Each reception starts at the beginning of this chip's buffer.
+  static void beforeReceive(Modem &) {}
 
   static int16_t afterFsk(Modem &, const FskSettings &) { return RADIOLIB_ERR_NONE; }
 
@@ -119,6 +126,15 @@ struct Lr2021Traits {
   // inductor for the switching regulator is not known, so the chip stays on
   // its linear one, as the maker's own firmware leaves it.
   static int16_t boardSetup(Modem &) { return RADIOLIB_ERR_NONE; }
+
+  // This chip receives into a FIFO, and the library empties it only after a
+  // frame was read. A reception that is cut short, because the beacon goes
+  // on to send or changes channel, leaves its bytes there, and the next frame
+  // is then read from the wrong place: the X1 lost every FLARM frame that
+  // followed one it had interrupted, about one in ten while it was sending
+  // itself (measured: 15 of 224, each with 54 to 102 bytes waiting where 52
+  // were due).
+  static void beforeReceive(Modem &chip) { (void)chip.emptyRxFifo(); }
 };
 
 template <class Traits>
@@ -181,7 +197,10 @@ class Driver : public ChipDriver {
   int16_t transmit(const uint8_t *data, size_t len) override {
     return chip_.transmit(const_cast<uint8_t *>(data), len);
   }
-  int16_t startReceive() override { return chip_.startReceive(); }
+  int16_t startReceive() override {
+    Traits::beforeReceive(chip_);
+    return chip_.startReceive();
+  }
   float instantRssi() override { return chip_.getRSSI(false, true); }
 
   bool frameReceived() override { return (chip_.getIrqFlags() & Traits::kRxDone) != 0; }

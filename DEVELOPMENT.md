@@ -984,6 +984,18 @@ what the reports above left untried is confirmed. Fixed on the way:
 - The pulse line read low with a pull-down, see [Where the second starts](#where-the-second-starts).
 - The button lost presses, see [Button](#button).
 
+**Two beacons side by side** (0.7.1): an X1 that was sending itself could not
+decode about one FLARM frame in ten from a T1000-E next to it (30 of 273; 2 of
+147 while it only listened; the T1000-E decoded all 227 of the X1's). The
+LR2021 receives into a FIFO, and RadioLib empties it only after a frame was
+read. A reception cut short by the beacon's own transmission or a change of
+channel left its bytes there, and the next frame was read from the wrong
+place: every frame that failed had 54 to 102 bytes waiting where 52 were due.
+The FIFO is emptied before each start of reception now
+(`Lr2021Traits::beforeReceive`); after that 286 frames in a row decoded.
+Released versions up to 0.7.0 have the fault; FANET reception is affected the
+same way.
+
 While running, a receiver whose fix times are a second apart for 15 s is set
 up again from step 1, three times a session at most (`again:` in the start-up
 text, `gnss at one fix a second` on the USB port). Everything the receiver says
