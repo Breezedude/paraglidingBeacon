@@ -30,7 +30,11 @@ enum class Ground : uint8_t {
 inline constexpr std::size_t kHeaderBytes   = 4;
 inline constexpr std::size_t kTrackingBytes = kHeaderBytes + 11;
 inline constexpr std::size_t kGroundBytes   = kHeaderBytes + 7;
-inline constexpr std::size_t kNameMaxBytes  = kHeaderBytes + 24;
+// Our own name, 32 bytes at the most: at coding rate 4/8 that frame is on
+// the air for 58 ms, inside the 60 ms the slot plan leaves FANET before
+// FLARM's window, and one byte more takes it to 62. A host test holds it.
+inline constexpr std::size_t kNameTextMax   = 32;
+inline constexpr std::size_t kNameMaxBytes  = kHeaderBytes + kNameTextMax;
 
 struct Identity {
   uint8_t  vendor  = 0;

@@ -126,6 +126,32 @@ std::size_t buildTraffic(char* out, std::size_t cap, const Traffic& t,
 }
 
 // ---------------------------------------------------------------------------
+//  Field widths as GXAirCom prints them; the original module does not pad,
+//  and a reader of hex numbers takes both.
+std::size_t buildFanetName(char* out, std::size_t cap, const Name& n) {
+  const std::size_t bytes = std::strlen(n.text);
+  if (bytes == 0) return 0;
+
+  const int head = std::snprintf(out, cap, "#FNF %02X,%04X,1,0,2,%02X,",
+                                 unsigned((n.address >> 16) & 0xFFu),
+                                 unsigned(n.address & 0xFFFFu), unsigned(bytes));
+  if (head <= 0) return 0;
+  std::size_t len = std::size_t(head);
+  if (len + 2 * bytes + 3 > cap) return 0;
+
+  static const char kHex[] = "0123456789ABCDEF";
+  for (std::size_t i = 0; i < bytes; ++i) {
+    const uint8_t b = uint8_t(n.text[i]);
+    out[len++] = kHex[b >> 4];
+    out[len++] = kHex[b & 0x0Fu];
+  }
+  out[len++] = '\r';
+  out[len++] = '\n';
+  out[len]   = '\0';
+  return len;
+}
+
+// ---------------------------------------------------------------------------
 //  No standard sentence exists for weather stations, so this one is our own.
 //  Empty fields mean the station did not report that value.
 //    $PBDWX,<id>,<lat>,<lon>,<temp C>,<dir deg>,<wind km/h>,<gust km/h>,

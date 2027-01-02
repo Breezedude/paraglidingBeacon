@@ -279,15 +279,15 @@ void test_fanet_name_is_truncated_to_fit() {
   TEST_ASSERT_EQUAL_HEX8(0x02, out[0]);                  // name frame
 }
 
-// 23 bytes of ASCII and then a character of two bytes, which would be cut in
-// half at the 24 the frame has room for.
+// 31 bytes of ASCII and then a character of two bytes, which would be cut in
+// half at the 32 the frame has room for.
 void test_fanet_name_is_cut_between_characters() {
   const fanet::Identity id{1, 1};
   uint8_t out[fanet::kNameMaxBytes] = {};
-  const char* name = "01234567890123456789012\xC3\xA4" "bc";
+  const char* name = "0123456789012345678901234567890\xC3\xA4" "bc";
   const size_t len = fanet::buildName(id, name, out);
-  TEST_ASSERT_EQUAL_UINT32(fanet::kHeaderBytes + 23, len);
-  TEST_ASSERT_EQUAL_HEX8('2', out[len - 1]);
+  TEST_ASSERT_EQUAL_UINT32(fanet::kHeaderBytes + 31, len);
+  TEST_ASSERT_EQUAL_HEX8('0', out[len - 1]);
   // one that fits is sent whole
   const size_t whole = fanet::buildName(id, "J\xC3\xB6rg", out);
   TEST_ASSERT_EQUAL_UINT32(fanet::kHeaderBytes + 5, whole);
@@ -1002,6 +1002,45 @@ void test_fanet_name_decode() {
   TEST_ASSERT_EQUAL_STRING("Test Pilot", r.name.text);
 }
 
+// Another device's name may be longer than ours: 47 bytes are kept, and a
+// character of two bytes that straddles the end is dropped whole.
+void test_fanet_name_decode_keeps_a_long_name() {
+  uint8_t frame[4 + 60] = {0x02, 0x11, 0x33, 0x22};
+  const char* sent = "A name of forty-six bytes as long as they come\xC3\xA4 and more";
+  const size_t bytes = std::strlen(sent);
+  std::memcpy(frame + 4, sent, bytes);
+
+  Report r;
+  TEST_ASSERT_TRUE(fanet::decodeFrame(frame, 4 + bytes, r));
+  TEST_ASSERT_EQUAL(int(ReportKind::Name), int(r.kind));
+  TEST_ASSERT_EQUAL_STRING("A name of forty-six bytes as long as they come", r.name.text);
+}
+
+// The line the original FANET module prints for a received name.
+void test_nmea_fanet_name_line() {
+  Name n;
+  n.address = 0xBD909Eu;
+  std::strcpy(n.text, "MyName");
+  char line[2 * kNameTextBytes + 32];
+  const std::size_t len = nmea::buildFanetName(line, sizeof(line), n);
+  TEST_ASSERT_EQUAL_STRING("#FNF BD,909E,1,0,2,06,4D794E616D65\r\n", line);
+  TEST_ASSERT_EQUAL_UINT32(std::strlen(line), len);
+
+  // bytes above 127 as they are, and the longest name still fits
+  std::strcpy(n.text, "J\xC3\xB6rg");
+  nmea::buildFanetName(line, sizeof(line), n);
+  TEST_ASSERT_EQUAL_STRING("#FNF BD,909E,1,0,2,05,4AC3B67267\r\n", line);
+  std::memset(n.text, 'x', kNameTextBytes - 1);
+  n.text[kNameTextBytes - 1] = '\0';
+  TEST_ASSERT_EQUAL_UINT32(22 + 2 * (kNameTextBytes - 1) + 2,
+                           nmea::buildFanetName(line, sizeof(line), n));
+  // nothing for no name, nothing when it does not fit
+  n.text[0] = '\0';
+  TEST_ASSERT_EQUAL_UINT32(0, nmea::buildFanetName(line, sizeof(line), n));
+  std::strcpy(n.text, "MyName");
+  TEST_ASSERT_EQUAL_UINT32(0, nmea::buildFanetName(line, 30, n));
+}
+
 // ---------------------------------------------------------------------------
 //  NMEA output
 // ---------------------------------------------------------------------------
@@ -1158,6 +1197,8 @@ int main(int, char**) {
   RUN_TEST(test_fanet_extended_header_is_stepped_over);
   RUN_TEST(test_fanet_weather_cut_short_stops_at_the_cut);
   RUN_TEST(test_fanet_name_decode);
+  RUN_TEST(test_fanet_name_decode_keeps_a_long_name);
+  RUN_TEST(test_nmea_fanet_name_line);
   RUN_TEST(test_nmea_status_sentence);
   RUN_TEST(test_nmea_status_reports_no_fix);
   RUN_TEST(test_nmea_traffic_is_relative_to_own_position);

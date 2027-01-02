@@ -296,6 +296,8 @@ void handleRxFrame(Radio::Mode mode, const uint8_t* frame, size_t len, int16_t r
         reportWeather(r.weather);
       } else if (r.kind == ReportKind::Name) {
         rxCache.note(millis(), r.name);
+        char line[2 * proto::kNameTextBytes + 32];
+        emitSentence(line, nmea::buildFanetName(line, sizeof(line), r.name));
         bleSendName(r.name);
       }
       break;

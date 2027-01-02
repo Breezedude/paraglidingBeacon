@@ -14,6 +14,14 @@
 //
 //  FANET weather stations have no equivalent standard sentence, so they use a
 //  proprietary one documented in DEVELOPMENT.md.
+//
+//  Names have no place in those sentences either. They go out as the line the
+//  original FANET module prints for a received frame, which GXAirCom prints
+//  too, so software written for either reads them:
+//
+//    #FNF <manufacturer>,<id>,<broadcast>,<signature>,<type>,<length>,<payload>
+//
+//  all in hex, type 2 for a name, the payload being its bytes.
 // ===========================================================================
 
 #include <cstddef>
@@ -46,6 +54,10 @@ std::size_t buildTraffic(char* out, std::size_t cap, const Traffic& t,
 
 // FANET weather station, proprietary sentence.
 std::size_t buildWeather(char* out, std::size_t cap, const Weather& w);
+
+// A FANET name as a #FNF line. No checksum: the line has none. Returns 0 for
+// an empty name or too little room.
+std::size_t buildFanetName(char* out, std::size_t cap, const Name& n);
 
 // The geoid separation from a GGA sentence: how far sea level lies above the
 // WGS84 ellipsoid here, in metres. FLARM and ADS-L count altitude from the

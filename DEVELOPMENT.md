@@ -440,7 +440,7 @@ refuse a second one while the first is in the air.
 
 | Field | Meaning |
 |---|---|
-| `pilot` | name transmitted in FANET type 2 |
+| `pilot` | name transmitted in FANET type 2, its first 32 bytes, cut between characters |
 | `vendor`, `devId` | FANET identity |
 | `fVendor`, `fDevId` | FLARM identity, independent of FANET |
 | `fProto` | FLARM format: `0` alternate, `6` V6 only, `7` V7 only |
@@ -1384,6 +1384,22 @@ Empty fields mean the station did not report that value:
 $PBDWX,<id>,<lat>,<lon>,<temp C>,<dir deg>,<wind km/h>,<gust km/h>,
        <humidity %>,<pressure hPa>,<battery %>
 ```
+
+A FANET name goes out the moment it is received, as the line the original
+FANET module and GXAirCom print for a received frame, so that software
+written for those reads it. All fields are hex, type 2 is a name, the payload
+its bytes; the line has no checksum:
+
+```
+#FNF <manufacturer>,<id>,<broadcast>,<signature>,<type>,<length>,<payload>
+#FNF BD,909E,1,0,2,06,4D794E616D65
+```
+
+Names of other devices are kept up to 47 bytes. Our own is sent up to 32:
+at coding rate 4/8 that frame is on the air for 58 ms, inside the 60 ms the
+slot plan leaves FANET before FLARM's window, and a host test holds the two
+together. A client that connects later gets a name with its next
+transmission, not from the cache.
 
 ### Status events
 

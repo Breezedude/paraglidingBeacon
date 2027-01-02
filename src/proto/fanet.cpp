@@ -227,7 +227,11 @@ bool decodeFrame(const uint8_t* data, std::size_t len, Report& out) {
       Name& n = out.name;
       n.address = (uint32_t(vendor) << 16) | device;
       std::size_t count = bodyBytes;
-      if (count > sizeof(n.text) - 1) count = sizeof(n.text) - 1;
+      if (count > sizeof(n.text) - 1) {
+        // Cut between characters, not inside one.
+        count = sizeof(n.text) - 1;
+        while (count > 0 && (body[count] & 0xC0u) == 0x80u) --count;
+      }
       std::memcpy(n.text, body, count);
       n.text[count] = '\0';
       out.kind = ReportKind::Name;

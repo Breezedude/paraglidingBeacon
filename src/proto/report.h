@@ -68,9 +68,13 @@ struct Weather {
 };
 
 // FANET name frames.
+// A name as received. FANET sets no limit; this holds what devices send in
+// practice, and a longer one is cut between characters.
+inline constexpr std::size_t kNameTextBytes = 48;
+
 struct Name {
   uint32_t address = 0;
-  char     text[24] = {};
+  char     text[kNameTextBytes] = {};
 };
 
 enum class ReportKind : uint8_t { None, Traffic, Weather, Name };

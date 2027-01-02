@@ -2,6 +2,8 @@
 
 #include <unity.h>
 
+#include "airtime.h"
+#include "proto/fanet.h"
 #include "slot_clock.h"
 
 using timing::SecondClock;
@@ -390,6 +392,8 @@ void test_the_windows_stay_inside_their_slots() {
   TEST_ASSERT_TRUE(kFlarmUpperWindow.deadline + kRadioBusyMaxMs <= kFanetWindow.begin);
   // And LoRa stays clear of all of them.
   TEST_ASSERT_TRUE(kFanetWindow.deadline + 60 <= kFlarmWindow.begin);
+  // The 60 ms are FANET's longest frame, our name, at the slowest coding rate.
+  TEST_ASSERT_TRUE(airtime::loraUs(proto::fanet::kNameMaxBytes, 7, 250000, 8, 12) <= 60000);
 
   // With listening before talk a frequency rests for 100 ms after each frame
   // (airtime.h). The next frame on the same one may then have to wait, but

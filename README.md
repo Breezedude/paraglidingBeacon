@@ -191,7 +191,8 @@ an iPhone or iPad lack the Web Bluetooth it needs. Press **Connect beacon** and
 pick `BreezedudeBeacon-` with your four characters. The page is in English or
 German.
 
-- **Name** — what other pilots see
+- **Name** — what other pilots see, up to 32 characters; accented letters
+  count as two
 - **Aircraft** — paraglider, hang glider, glider and so on
 - **Transmit** — a switch for each protocol, see
   [Which protocols to switch on](#which-protocols-to-switch-on). **Online
@@ -342,7 +343,7 @@ broadcasts the same position by radio on purpose.
 
 With **Enable reception** on, the beacon passes what it hears to your
 navigation app as standard traffic sentences; with FANET, weather stations
-too. The settings page lists it under **Received stations**.
+and pilot names too (names as `#FNF` lines, which not every app reads). The settings page lists it under **Received stations**.
 
 - **Only one protocol at a time.** The device has one radio.
 - **It costs battery**, more than anything else the beacon does.
